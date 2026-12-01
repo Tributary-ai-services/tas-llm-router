@@ -13,6 +13,7 @@
 //	TAS-Trace                      "1" → return captured event as response header
 //	TAS-Dry-Run                    "1" → compute decisions but do not enforce
 //	TAS-Source-App                 Free-form source-app override (max 128 chars)
+//	TAS-Labels                     Free-form key=value labels (see aiqg_labels.go)
 //
 // All headers are optional from the parser's perspective — the Path A auth
 // slice will enforce TAS-Auth presence on the customer ingress. ParseHeaders
@@ -55,6 +56,10 @@ type AIQGHeaders struct {
 	// generator that renames itself must not silently start counting as
 	// production the moment a denylist stops matching it.
 	Synthetic bool // TAS-Synthetic
+
+	// Labels are caller-asserted free-form key=value pairs (TAS-Labels),
+	// validated by parseLabels. nil when the header is absent.
+	Labels map[string]string
 
 	// Identity (additive, observability attribution — see
 	// docs/AIQG-AGENT-FLOW-ATTRIBUTION.md). Self-asserted; never
@@ -101,6 +106,7 @@ var canonicalHeaderNames = []string{
 	"TAS-Trace",
 	"TAS-Dry-Run",
 	"TAS-Source-App",
+	"TAS-Labels",
 	// Identity headers — stripped before the vendor. `baggage` carries
 	// end-user identity and MUST NOT leak upstream. (`traceparent` is a
 	// standard tracing header and is intentionally NOT stripped.)
@@ -157,6 +163,7 @@ var (
 //   - TAS-Policy and TAS-Policy-Bundle are mutually exclusive (ErrPolicyConflict)
 //   - TAS-Auth, if present, must start with "tas_qg_live_" (ErrAuthMalformed)
 //   - TAS-Source-App, if present, must be ≤ 128 chars (ErrSourceAppTooLong)
+//   - TAS-Labels, if present, must satisfy parseLabels (ErrLabelsInvalid)
 //   - TAS-Workflow: if the value isn't in the enum, the field is cleared
 //     and ErrUnknownWorkflowSilent is returned alongside the parsed
 //     headers — callers can choose to log and proceed (matches
@@ -217,6 +224,12 @@ func ParseHeaders(req *http.Request) (AIQGHeaders, error) {
 	if len(h.SourceApp) > maxSourceAppLen {
 		return h, ErrSourceAppTooLong
 	}
+
+	labels, err := parseLabels(req.Header)
+	if err != nil {
+		return h, err
+	}
+	h.Labels = labels
 
 	if h.Workflow != "" {
 		if _, ok := validWorkflows[h.Workflow]; !ok {

@@ -375,6 +375,7 @@ func TestCanonicalHeaderListExhaustive(t *testing.T) {
 		"TAS-Trace":                  {},
 		"TAS-Dry-Run":                {},
 		"TAS-Source-App":             {},
+		"TAS-Labels":                 {},
 		// Identity headers (stripped before vendor).
 		"TAS-Agent-Id":        {},
 		"TAS-Agent-Name":      {},

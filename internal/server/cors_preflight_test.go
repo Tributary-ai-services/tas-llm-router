@@ -89,7 +89,7 @@ func TestCORSAllowsAttributionHeaders(t *testing.T) {
 	allow := rec.Header().Get("Access-Control-Allow-Headers")
 	// Without these a browser client can send traffic but not attribute it, so
 	// its own requests show up unattributed in Traffic Explorer.
-	for _, h := range []string{"TAS-Auth", "TAS-Agent-Id", "TAS-Flow-Id", "TAS-Conversation-Id", "baggage"} {
+	for _, h := range []string{"TAS-Auth", "TAS-Agent-Id", "TAS-Flow-Id", "TAS-Conversation-Id", "TAS-Labels", "baggage"} {
 		if !strings.Contains(allow, h) {
 			t.Errorf("Access-Control-Allow-Headers lacks %s: %q", h, allow)
 		}
