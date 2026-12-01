@@ -1816,6 +1816,7 @@ Anthropic's envelope instead, as noted — error rendering follows the surface.
 | Token resolves to a **suspended** account | `403` | `{"error":{"code":"account_suspended","message":"AIQG account is currently suspended; contact support"}}` — Anthropic-shaped `permission_error` on `/v1/messages` (`internal/middleware/aiqg.go:1076`–`1082`) | No | Contact support. The token is genuine, so this is not a credential problem; retrying or reissuing will not clear it (`internal/middleware/aiqg.go:224`–`225`) |
 | Both `TAS-Policy` and `TAS-Policy-Bundle` sent | `400` | `{"error":{"code":"aiqg_header_invalid","message":"aiqg: TAS-Policy and TAS-Policy-Bundle are mutually exclusive"}}`; Anthropic `invalid_request_error` on `/v1/messages` (`internal/middleware/aiqg_headers.go:147`, written at `internal/middleware/aiqg.go:1185`–`1201`) | No | Send one |
 | `TAS-Source-App` longer than 128 characters | `400` | same shape, `"message":"aiqg: TAS-Source-App exceeds 128 characters"` (`internal/middleware/aiqg_headers.go:136`, `:149`) | No | Shorten it |
+| `TAS-Labels` breaks a rule (bad key, empty/over-128/non-printable value, >16 labels, repeated key, >2048 bytes, malformed `%`-escape) | `400` | same shape, e.g. `"message":"aiqg: TAS-Labels invalid: label #1 key must match [a-z][a-z0-9_]{0,39}"`; the message names the rule and a key only once it matched the key pattern, never a value (`internal/middleware/aiqg_labels.go`) | No | Fix the label; see *TAS-Labels* below |
 | The token resolver's backend is unreachable | `503` | `{"error":{"code":"token_resolver_unavailable","message":"AIQG token resolver is temporarily unavailable; retry"}}`; Anthropic `api_error` on `/v1/messages` (`internal/middleware/aiqg.go:1090`–`1098`) | **Yes**, with backoff — nothing was attempted | Retry |
 | Strict ingress with no token resolver at all — on `llm-router-aiqg` from `aiqg-v5.87` (#173) | `401` | `{"error":{"code":"path_a_auth_required","message":"AIQG ingress is not accepting tokens (no token resolver configured)","reason":"no_resolver_configured","docs":"https://docs.tas.scharber.com/aiqg/auth"}}`; Anthropic `authentication_error` with the same message on `/v1/messages` (`internal/middleware/aiqg.go:1045`–`1061`) | No — an operator misconfiguration | Report it; your token is not the problem |
 
@@ -2003,6 +2004,32 @@ tenant configuration you cannot see from the response.
 > Update 2026-09-21: the envelopes are now read from the two writers named at
 > the top of this section, and the standard one was observed live through the
 > `415`; what remains unexercised is each post-authentication message string.
+
+### TAS-Labels
+
+`TAS-Labels` attaches caller-chosen labels to a request so it can be filtered
+by them afterwards. The gateway parses it in `internal/middleware/aiqg_labels.go`
+and copies the result onto both events as `data.labels`; the aggregator stores
+the whole envelope, so the labels land at `raw->'data'->'labels'` in
+`aiqg.event_metrics` with no schema change.
+
+```
+TAS-Labels: target_locale=fr-CA; content_type=course_text; risk=graded
+TAS-Labels: channel=app
+```
+
+- Pairs are `key=value`, separated by `;` or `,`. Repeating the header merges
+  the occurrences; `,` is accepted because a proxy may fold repeats into one
+  comma-joined value.
+- Values are percent-decoded once (`Montr%C3%A9al`, `a%3Bb`).
+- Key `^[a-z][a-z0-9_]{0,39}$`; value 1–128 printable characters; at most 16
+  labels; no repeated key; 2048 bytes total across occurrences.
+- A violation is a `400`, not a silent drop: a dropped label leaves a request
+  that looks labelled to the caller and is missing from every filter on that
+  label.
+- Labels are not scanned (they are metadata, capped above), are stripped
+  before the vendor, and cannot override a built-in event field — they live
+  only under `data.labels`.
 
 ### Streaming has no error channel
 

@@ -83,6 +83,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -188,6 +189,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -228,6 +230,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -294,6 +297,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -361,6 +365,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -515,6 +520,7 @@ paths:
         - $ref: '#/components/parameters/TASDryRun'
         - $ref: '#/components/parameters/TASUpstreamAuthorization'
         - $ref: '#/components/parameters/TASSourceApp'
+        - $ref: '#/components/parameters/TASLabels'
         - $ref: '#/components/parameters/TASTrace'
       requestBody:
         required: true
@@ -983,6 +989,28 @@ components:
       required: false
       schema: { type: string, maxLength: 128 }
       description: Free-form source-app label for attribution.
+    TASLabels:
+      name: TAS-Labels
+      in: header
+      required: false
+      schema: { type: string, maxLength: 2048 }
+      example: "target_locale=fr-CA; content_type=course_text; risk=graded; channel=app"
+      description: |
+        Free-form request labels, copied onto the request and response AIQG
+        events as `data.labels` (a flat string→string object) and queryable in
+        the dashboard. Pairs are `key=value`, separated by `;` or `,`; the
+        header may be repeated and the occurrences are merged. Values are
+        percent-decoded once, so encode a literal `;` `,` `=` or non-ASCII
+        character (`fr%2CCA`, `Montr%C3%A9al`).
+
+        Rules — any violation is `400 aiqg_header_invalid`, the request is not
+        forwarded: key matches `^[a-z][a-z0-9_]{0,39}$`; value is 1–128
+        printable characters after decoding; at most 16 labels; no key
+        repeated; all occurrences together at most 2048 bytes.
+
+        Labels are metadata: they are not scanned, they are stripped before
+        the vendor, and they live in their own namespace — a label named like
+        a built-in field (`source_app`, `workflow`) never overrides it.
     TASTrace:
       name: TAS-Trace
       in: header

@@ -120,6 +120,9 @@ type RequestEvent struct {
 	// unless mode A is enabled globally AND for this tenant AND the request
 	// starts a human turn.
 	SDLCTurnStart *SDLCTurnStart `json:"sdlc_turn_start,omitempty"`
+
+	// Labels are the caller's TAS-Labels pairs, a flat string→string object.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // AgentContext is the self-asserted identity attribution for a request:
@@ -197,6 +200,11 @@ type ResponseEvent struct {
 	Model     string `json:"model,omitempty"`
 	Workflow  string `json:"workflow,omitempty"`   // CLEAR workflow_type — denormalized so the response stream carries the type dimension for per-type rollups (TimescaleDB)
 	SourceApp string `json:"source_app,omitempty"` // calling app — denormalized like vendor/model/workflow so the response stream carries the source dimension
+
+	// Labels are the caller's TAS-Labels pairs (flat string→string), stored
+	// by the aggregator at raw->'data'->'labels'. Own namespace: a label
+	// never overwrites a built-in field.
+	Labels map[string]string `json:"labels,omitempty"`
 
 	// Classification drift (Axis-1, Plan #8 Phase 2 — classification-drift.md §3).
 	// `Workflow` above is the EFFECTIVE type (precedence winner); these record the

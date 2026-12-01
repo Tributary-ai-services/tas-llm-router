@@ -20,6 +20,10 @@ import (
 // construct one from their AIQGHeaders before invoking Build.
 type AIQGHeadersView struct {
 	SourceApp string
+	// Labels are the validated TAS-Labels pairs (nil when absent). Copied
+	// onto both events as data.labels — their own namespace, so a label can
+	// never overwrite a built-in field.
+	Labels map[string]string
 	// Synthetic is the caller's declaration that this traffic is not real.
 	Synthetic    bool
 	Workflow     string
@@ -582,6 +586,7 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		LifecycleState:            LifecyclePairedWithResponse,
 		AgentContext:              agentCtx,
 		SDLCTurnStart:             routing.SDLCTurnStart,
+		Labels:                    copyLabels(headers.Labels),
 	}
 
 	// Routing's FinishReason wins over BuildOptions.FinishReason when
@@ -753,6 +758,7 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		Model:                      routing.Model,                                                               // ditto — powers per-vendor/model dashboards off the response stream
 		Workflow:                   preferredWorkflow(headers.Workflow, headers.OTelWorkflow, routing.Workflow), // ditto — carries the workflow_type dimension on the response stream
 		SourceApp:                  sourceApp,                                                                   // ditto — carries the source_app dimension on the response stream
+		Labels:                     copyLabels(headers.Labels),                                                  // TAS-Labels — the aggregator reads response events only
 		WorkflowDeclared:           wfDeclared,
 		WorkflowDeclaredOp:         headers.OTelOperation,
 		WorkflowInferred:           wfInferred,
@@ -967,4 +973,17 @@ func preferredWorkflow(headerVal, otelVal, classified string) string {
 		return otelVal
 	}
 	return classified
+}
+
+// copyLabels returns an independent copy (nil for empty) so the two events
+// never share a map that a later mutation could change under one of them.
+func copyLabels(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

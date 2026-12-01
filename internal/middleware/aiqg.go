@@ -950,6 +950,7 @@ func experimentClientIP(r *http.Request) string {
 func headersView(h AIQGHeaders) events.AIQGHeadersView {
 	return events.AIQGHeadersView{
 		SourceApp:    h.SourceApp,
+		Labels:       h.Labels,
 		Workflow:     h.Workflow,
 		Policy:       h.Policy,
 		PolicyBundle: h.PolicyBundle,
@@ -1273,8 +1274,9 @@ func rejectPathA(log *logrus.Logger, w http.ResponseWriter, r *http.Request, mis
 
 // writeValidationError emits 400 when the TAS-* header taxonomy fails
 // schema validation (ErrPolicyConflict, ErrAuthMalformed,
-// ErrSourceAppTooLong). The error.Error() text is safe to return —
-// none of these errors contain customer-controlled values.
+// ErrSourceAppTooLong, ErrLabelsInvalid). The error.Error() text is safe to
+// return — ErrLabelsInvalid echoes only keys that already matched the key
+// pattern and never a value; the others contain no customer values.
 func writeValidationError(log *logrus.Logger, w http.ResponseWriter, r *http.Request, err error) {
 	log.WithFields(logrus.Fields{
 		"event": "aiqg.header_validation_failed",
