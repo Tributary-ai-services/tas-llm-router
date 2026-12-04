@@ -628,6 +628,7 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 			CompletionTokens: completion,
 			TotalTokens:      prompt + completion,
 		}
+		ta.Unpriced = !priced
 		if priced {
 			ta.InputCostUSD = (float64(prompt) / 1000.0) * inputRate
 			ta.OutputCostUSD = (float64(completion) / 1000.0) * outputRate

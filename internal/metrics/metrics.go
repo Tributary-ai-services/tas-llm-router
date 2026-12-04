@@ -268,8 +268,11 @@ func seed() {
 		AuthAttemptsTotal.WithLabelValues(result).Add(0)
 	}
 	RateLimitHitsTotal.WithLabelValues("default").Add(0)
+	// The legacy provider names are seeded unconditionally (they were before
+	// named providers existed); every registered provider, under its own
+	// name, is seeded again by SeedProvider at registration.
 	for _, provider := range []string{"openai", "anthropic"} {
-		ErrorsTotal.WithLabelValues(provider, "completion_failed").Add(0)
+		SeedProvider(provider)
 	}
 	// The semantic-cache outcomes matter most when they are zero: a hit rate
 	// of nothing is the #146 failure, and an absent series renders as a blank
@@ -277,6 +280,13 @@ func seed() {
 	for _, outcome := range []string{"semantic_hit", "shadow_hit", "miss_rejected", "miss_no_candidate"} {
 		SemCacheLookupsTotal.WithLabelValues(outcome).Add(0)
 	}
+}
+
+// SeedProvider pre-initializes the per-provider zero series for one provider
+// name, so a configured vendor that has not failed yet reads as zero rather
+// than as absent. Idempotent.
+func SeedProvider(provider string) {
+	ErrorsTotal.WithLabelValues(provider, "completion_failed").Add(0)
 }
 
 // healthCollector reports provider health by asking the router at scrape time

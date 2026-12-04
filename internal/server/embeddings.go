@@ -11,11 +11,14 @@ import (
 )
 
 // embeddingProvider returns the first configured provider that implements the
-// embeddings endpoint (OpenAI), or nil when none do.
+// embeddings endpoint AND declares the embeddings feature, or nil when none
+// do. The feature gate is what keeps an OpenAI-compatible chat vendor -- which
+// shares the client type, and so the method -- from being sent embeddings it
+// does not serve (Plan #23 R2).
 func (s *Server) embeddingProvider() providers.EmbeddingProvider {
 	for _, name := range s.router.ListProviders() {
 		if p, ok := s.router.GetProvider(name); ok {
-			if ep, ok := p.(providers.EmbeddingProvider); ok {
+			if ep, ok := p.(providers.EmbeddingProvider); ok && providers.FeaturesOf(p).Embeddings {
 				return ep
 			}
 		}

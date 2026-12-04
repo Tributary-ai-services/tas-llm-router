@@ -161,6 +161,30 @@ routing:
   fallback_enabled: true
 ```
 
+### Adding a vendor by configuration (Plan #23 track R)
+
+Any vendor that speaks an OpenAI- or Anthropic-compatible API is a `providers.list` entry, no code:
+
+```yaml
+providers:
+  list:
+    - name: mistral                  # identity: metrics labels, billing, events, BYOK
+      kind: openai                   # wire protocol (openai | anthropic): picks the client + allowed features
+      display_name: Mistral
+      base_url: https://api.mistral.ai/v1
+      api_key_env: MISTRAL_API_KEY   # or api_key
+      models:
+        - name: mistral-large-latest
+      pricing:                       # USD / 1K tokens. No entry = UNPRICED (never $0); 0/0 = genuinely free
+        mistral-large-latest: {input_per_1k: 0.002, output_per_1k: 0.006}
+      capabilities: {}               # prompt_caching, reasoning, betas, count_tokens, embeddings, batch, assistants
+```
+
+- **Name is identity, kind is protocol.** Code that asks "which vendor is this" uses the name; code that asks "may I send cache_control / thinking / anthropic-beta / count_tokens / embeddings" uses `providers.FeaturesOf(p)`, never a name comparison.
+- A non-first-party `base_url` defaults to the conservative feature set (all extensions off); an unsupported extension is stripped and counted on `aiqg_param_dropped_total{vendor=<name>}`, never sent.
+- The legacy `providers.openai` / `providers.anthropic` keys still work and resolve to entries named `openai` and `anthropic` with the first-party features. Duplicate names and unknown kinds fail startup.
+- The pod mounts no config file today (env-only), so a list entry needs a mounted config file to take effect.
+
 ## Important Notes
 
 - All LLM requests are scanned for PII and compliance violations before routing

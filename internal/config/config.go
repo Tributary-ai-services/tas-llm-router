@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -370,9 +371,15 @@ type RouterConfig struct {
 }
 
 // ProvidersConfig holds configuration for all providers
+//
+// OpenAI and Anthropic are the legacy fixed slots, kept so every existing
+// config loads unchanged; they resolve to entries named "openai" and
+// "anthropic". List is the named-provider list (Plan #23 R1): any number of
+// vendors, each registered under its own name. See ProviderEntry.
 type ProvidersConfig struct {
 	OpenAI    *openai.OpenAIConfig       `yaml:"openai"`
 	Anthropic *anthropic.AnthropicConfig `yaml:"anthropic"`
+	List      []ProviderEntry            `yaml:"list"`
 }
 
 // LoggingConfig holds logging configuration
@@ -1079,6 +1086,32 @@ func (c *Config) loadFromFile(path string) error {
 		return fmt.Errorf("failed to parse YAML config: %w", err)
 	}
 
+	// The legacy slots are pre-populated by setDefaults, so a list entry that
+	// takes over the name "openai" or "anthropic" would collide with a slot
+	// the file never mentioned. Only a slot the file EXPLICITLY sets is a
+	// real duplicate (and validate rejects it); a defaulted one yields.
+	var explicit struct {
+		Providers struct {
+			OpenAI    yaml.Node `yaml:"openai"`
+			Anthropic yaml.Node `yaml:"anthropic"`
+		} `yaml:"providers"`
+	}
+	if err := yaml.Unmarshal(data, &explicit); err != nil {
+		return fmt.Errorf("failed to parse YAML config: %w", err)
+	}
+	for _, e := range c.Providers.List {
+		switch strings.TrimSpace(e.Name) {
+		case "openai":
+			if explicit.Providers.OpenAI.Kind == 0 {
+				c.Providers.OpenAI = nil
+			}
+		case "anthropic":
+			if explicit.Providers.Anthropic.Kind == 0 {
+				c.Providers.Anthropic = nil
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -1144,6 +1177,9 @@ func (c *Config) loadFromEnv() {
 			}
 			if c.Providers.Anthropic != nil {
 				c.Providers.Anthropic.Timeout = d
+			}
+			for i := range c.Providers.List {
+				c.Providers.List[i].Timeout = d
 			}
 		}
 	}
@@ -1604,7 +1640,15 @@ func (c *Config) validate() error {
 		providerCount++
 	}
 
-	if providerCount == 0 {
+	// Named providers: duplicate names, unknown kinds, missing keys and
+	// malformed pricing are all rejected here, at startup, naming the entry.
+	resolved, err := c.ResolvedProviders()
+	if err != nil {
+		return err
+	}
+	providerCount += len(c.Providers.List)
+
+	if providerCount == 0 || len(resolved) == 0 {
 		return fmt.Errorf("at least one provider must be configured")
 	}
 
@@ -1760,15 +1804,15 @@ func (c *Config) SaveToFile(path string) error {
 
 // GetEnabledProviders returns a list of enabled provider names
 func (c *Config) GetEnabledProviders() []string {
-	var providers []string
-
-	if c.Providers.OpenAI != nil && c.Providers.OpenAI.APIKey != "" {
-		providers = append(providers, "openai")
+	var names []string
+	resolved, err := c.ResolvedProviders()
+	if err != nil {
+		return nil
 	}
-
-	if c.Providers.Anthropic != nil && c.Providers.Anthropic.APIKey != "" {
-		providers = append(providers, "anthropic")
+	for _, rp := range resolved {
+		if rp.APIKey != "" {
+			names = append(names, rp.Name)
+		}
 	}
-
-	return providers
+	return names
 }
