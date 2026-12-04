@@ -921,6 +921,12 @@ func (s *Server) SetGatekeeper(client *gatekeeper.Client, cfg *gatekeeper.Config
 	}
 }
 
+// Handler returns the full HTTP handler (routes + CORS) that Start serves,
+// so an end-to-end test can drive the real request path in-process.
+func (s *Server) Handler() http.Handler {
+	return s.corsMiddleware(s.setupRoutes())
+}
+
 // Start starts the HTTP server
 func (s *Server) Start() error {
 	r := s.setupRoutes()
@@ -2020,10 +2026,19 @@ func (s *Server) streamChunks(ctx context.Context, enc streamEncoder, chunks <-c
 	// invisible to the judge — a deliberate break-glass, counted as an
 	// exclusion rather than left silent.
 	var buf *streamBuffer
-	if s.config == nil || s.config.AIQG.StreamBufferMaxBytes >= 0 {
+	//
+	// s.config.AIQG is nil whenever AIQG is disabled (ToAIQGServerConfig
+	// returns nil), and dereferencing it here panicked EVERY streaming request
+	// on a non-AIQG gateway. Production never saw it because both deployments
+	// run with AIQG on; the first end-to-end streaming test without AIQG did.
+	aiqgCfg := (*AIQGServerConfig)(nil)
+	if s.config != nil {
+		aiqgCfg = s.config.AIQG
+	}
+	if aiqgCfg == nil || aiqgCfg.StreamBufferMaxBytes >= 0 {
 		max := defaultStreamBufferMaxBytes
-		if s.config != nil {
-			max = s.config.AIQG.StreamBufferMaxBytes
+		if aiqgCfg != nil {
+			max = aiqgCfg.StreamBufferMaxBytes
 		}
 		buf = newStreamBuffer(max)
 	}

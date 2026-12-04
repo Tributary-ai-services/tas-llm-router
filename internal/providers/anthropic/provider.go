@@ -34,6 +34,15 @@ type AnthropicConfig struct {
 	BaseURL string            `yaml:"base_url"`
 	Models  []types.ModelInfo `yaml:"models"`
 	Timeout time.Duration     `yaml:"timeout"`
+
+	// Name is the provider's identity (metrics, billing, events, BYOK) when it
+	// is registered from a named entry; empty means the legacy "anthropic".
+	Name string `yaml:"-"`
+	// DisplayName is the human label from the provider entry, if any.
+	DisplayName string `yaml:"-"`
+	// Features overrides the vendor extensions this provider may be sent; nil
+	// means the first-party Anthropic set (the pre-named-provider behaviour).
+	Features *providers.Features `yaml:"-"`
 }
 
 // NewAnthropicProvider creates a new Anthropic provider instance
@@ -72,9 +81,25 @@ func (p *AnthropicProvider) clientFor(ctx context.Context) *anthropic.Client {
 	return &c
 }
 
-// GetProviderName returns the provider name
+// GetProviderName returns the provider's configured name -- its identity for
+// metrics, billing, events and BYOK. "anthropic" for the legacy entry.
 func (p *AnthropicProvider) GetProviderName() string {
+	if p.config != nil && p.config.Name != "" {
+		return p.config.Name
+	}
 	return "anthropic"
+}
+
+// ProviderKind reports the wire protocol (implements providers.KindReporter).
+func (p *AnthropicProvider) ProviderKind() providers.Kind { return providers.KindAnthropic }
+
+// Features reports the vendor extensions this provider may be sent
+// (implements providers.FeatureReporter).
+func (p *AnthropicProvider) Features() providers.Features {
+	if p.config != nil && p.config.Features != nil {
+		return *p.config.Features
+	}
+	return providers.NativeFeatures(providers.KindAnthropic)
 }
 
 // GetCapabilities returns the capabilities of the Anthropic provider
@@ -123,10 +148,30 @@ var forwardableBetas = map[string]string{
 // Returns nothing when the caller sent none that survive the allowlist, so an
 // ordinary request is byte-identical to what it was before this existed.
 func betaOptions(req *types.ChatRequest) []option.RequestOption {
+	return betaOptionsFor("anthropic", req)
+}
+
+// betaOptions is the provider-aware form: a vendor whose Betas feature is off
+// gets no anthropic-beta header at all, and each value withheld is counted
+// under the provider's own name.
+func (p *AnthropicProvider) betaOptions(req *types.ChatRequest) []option.RequestOption {
 	if req == nil || len(req.Betas) == 0 {
 		return nil
 	}
-	h := betaHeaderFor(req.Betas)
+	if !p.Features().Betas {
+		for range req.Betas {
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "anthropic_beta").Inc()
+		}
+		return nil
+	}
+	return betaOptionsFor(p.GetProviderName(), req)
+}
+
+func betaOptionsFor(vendor string, req *types.ChatRequest) []option.RequestOption {
+	if req == nil || len(req.Betas) == 0 {
+		return nil
+	}
+	h := betaHeaderForVendor(vendor, req.Betas)
 	if h == "" {
 		return nil
 	}
@@ -135,14 +180,16 @@ func betaOptions(req *types.ChatRequest) []option.RequestOption {
 
 // betaHeaderFor returns the comma-joined subset of req.Betas this gateway is
 // willing to forward, and counts every value it drops.
-func betaHeaderFor(betas []string) string {
+func betaHeaderFor(betas []string) string { return betaHeaderForVendor("anthropic", betas) }
+
+func betaHeaderForVendor(vendor string, betas []string) string {
 	var keep []string
 	for _, b := range betas {
 		if _, ok := forwardableBetas[b]; ok {
 			keep = append(keep, b)
 			continue
 		}
-		metrics.ParamDroppedTotal.WithLabelValues("anthropic", "anthropic_beta").Inc()
+		metrics.ParamDroppedTotal.WithLabelValues(vendor, "anthropic_beta").Inc()
 	}
 	return strings.Join(keep, ",")
 }
@@ -169,7 +216,9 @@ func (p *AnthropicProvider) hasRestrictedParams(model string) bool {
 
 func (p *AnthropicProvider) GetCapabilities() types.ProviderCapabilities {
 	return types.ProviderCapabilities{
-		ProviderName:              "anthropic",
+		ProviderName:              p.GetProviderName(),
+		DisplayName:               p.config.DisplayName,
+		ProviderKind:              string(providers.KindAnthropic),
 		SupportedModels:           p.config.Models,
 		SupportsFunctions:         true,  // Tool use
 		SupportsParallelFunctions: false, // Claude doesn't support parallel tool calls
@@ -222,7 +271,7 @@ func (p *AnthropicProvider) ChatCompletion(ctx context.Context, req *types.ChatR
 	// and that refusal reaches the caller as an opaque 500. Answering it here
 	// gives a 400 that names the cause and the fix.
 	if requiresStreaming(req.Model, anthropicReq.MaxTokens) {
-		metrics.ParamDroppedTotal.WithLabelValues("anthropic", "non_streaming_too_large").Inc()
+		metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "non_streaming_too_large").Inc()
 		return nil, &types.UpstreamError{
 			Status: http.StatusBadRequest,
 			Type:   "invalid_request_error",
@@ -232,7 +281,7 @@ func (p *AnthropicProvider) ChatCompletion(ctx context.Context, req *types.ChatR
 		}
 	}
 
-	resp, err := p.clientFor(ctx).Messages.New(ctx, *anthropicReq, betaOptions(req)...)
+	resp, err := p.clientFor(ctx).Messages.New(ctx, *anthropicReq, p.betaOptions(req)...)
 	if err != nil {
 		ue := upstreamError(err)
 		// Fields, not just a message. This line used to carry only
@@ -345,7 +394,7 @@ func (p *AnthropicProvider) StreamCompletion(ctx context.Context, req *types.Cha
 	ctx = instrumentation.Attach(ctx)
 
 	// Create the streaming request
-	stream := p.clientFor(ctx).Messages.NewStreaming(ctx, *anthropicReq, betaOptions(req)...)
+	stream := p.clientFor(ctx).Messages.NewStreaming(ctx, *anthropicReq, p.betaOptions(req)...)
 
 	// Create our response channel
 	chunks := make(chan *types.ChatChunk, 100)
@@ -590,6 +639,11 @@ func (p *AnthropicProvider) EstimateCost(req *types.ChatRequest) (*types.CostEst
 	if modelInfo == nil {
 		return nil, fmt.Errorf("model %s not found in configuration", req.Model)
 	}
+	if modelInfo.Unpriced {
+		// No price is not a price of $0: an unpriced model must never win
+		// cost-optimized routing by looking free.
+		return nil, fmt.Errorf("model %s on %s: %w", req.Model, p.GetProviderName(), providers.ErrUnpriced)
+	}
 
 	// Estimate input tokens (rough approximation)
 	inputTokens := p.estimateTokens(req)
@@ -755,6 +809,9 @@ func (p *AnthropicProvider) CreateAssistant(ctx context.Context, req *types.Assi
 
 // convertToAnthropicRequest converts our unified request to Anthropic's format
 func (p *AnthropicProvider) convertToAnthropicRequest(req *types.ChatRequest) (*anthropic.MessageNewParams, error) {
+	// Strip the vendor extensions this provider has not declared BEFORE any
+	// translation, so nothing below can render them (Plan #23 R2).
+	req = p.gateRequest(req)
 	// Extract system message if present
 	var systemMessage string
 	// systemCached records whether the caller asked for a prompt-cache
@@ -879,7 +936,7 @@ func (p *AnthropicProvider) convertToAnthropicRequest(req *types.ChatRequest) (*
 		if !restricted || *req.Temperature == 1 {
 			anthropicReq.Temperature = anthropic.Float(float64(*req.Temperature))
 		} else {
-			metrics.ParamDroppedTotal.WithLabelValues("anthropic", "temperature").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "temperature").Inc()
 		}
 	}
 
@@ -897,9 +954,9 @@ func (p *AnthropicProvider) convertToAnthropicRequest(req *types.ChatRequest) (*
 	if req.TopP != nil {
 		switch {
 		case restricted:
-			metrics.ParamDroppedTotal.WithLabelValues("anthropic", "top_p").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "top_p").Inc()
 		case anthropicReq.Temperature.Valid():
-			metrics.ParamDroppedTotal.WithLabelValues("anthropic", "top_p_with_temperature").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "top_p_with_temperature").Inc()
 		default:
 			anthropicReq.TopP = anthropic.Float(float64(*req.TopP))
 		}
@@ -927,12 +984,12 @@ func (p *AnthropicProvider) convertToAnthropicRequest(req *types.ChatRequest) (*
 		case restricted:
 			// Omit: the vendor runs adaptive thinking. Record what was elided.
 			if t.BudgetTokens > 0 {
-				metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_budget").Inc()
+				metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_budget").Inc()
 			}
 			if strings.EqualFold(t.Type, "disabled") {
 				// Refusing to disable is the vendor's rule, not ours; counted so
 				// a caller who asked for no thinking can see they got some.
-				metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_disabled").Inc()
+				metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_disabled").Inc()
 			}
 		case strings.EqualFold(t.Type, "disabled"):
 			anthropicReq.Thinking = anthropic.ThinkingConfigParamUnion{
@@ -945,23 +1002,23 @@ func (p *AnthropicProvider) convertToAnthropicRequest(req *types.ChatRequest) (*
 			// the depth asked for, so the clamp is counted either way.
 			if anthropicReq.MaxTokens > 0 && budget >= anthropicReq.MaxTokens {
 				budget = anthropicReq.MaxTokens - 1
-				metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_budget_clamped").Inc()
+				metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_budget_clamped").Inc()
 			}
 			if budget >= minThinkingBudget {
 				anthropicReq.Thinking = anthropic.ThinkingConfigParamOfEnabled(budget)
 			} else {
 				// max_tokens is too small to leave room for the minimum budget.
-				metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_budget").Inc()
+				metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_budget").Inc()
 			}
 		default:
 			// An "enabled"/"adaptive" request with no usable budget on a model
 			// that requires one. Omitting is the only legal shape.
-			metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_budget").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_budget").Inc()
 		}
 		if t.Display != "" {
 			// The pinned SDK has no field for it; say so rather than imply the
 			// client's visibility choice was honoured.
-			metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_display").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_display").Inc()
 		}
 	}
 
@@ -1095,7 +1152,7 @@ func (p *AnthropicProvider) convertMessage(msg types.Message) (anthropic.Message
 					}
 					blk, ok := anthropicImageBlock(part.ImageURL.URL)
 					if !ok || blk.OfImage == nil {
-						metrics.ParamDroppedTotal.WithLabelValues("anthropic", "image_unsupported").Inc()
+						metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "image_unsupported").Inc()
 						continue
 					}
 					content = append(content, anthropic.ToolResultBlockParamContentUnion{OfImage: blk.OfImage})
@@ -1161,7 +1218,7 @@ func (p *AnthropicProvider) convertMessage(msg types.Message) (anthropic.Message
 				} else {
 					// Unsigned: the vendor would reject it. Dropping is the only
 					// safe option, and it is counted so the loss is visible.
-					metrics.ParamDroppedTotal.WithLabelValues("anthropic", "thinking_block_unsigned").Inc()
+					metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "thinking_block_unsigned").Inc()
 				}
 				continue
 			case "redacted_thinking":
@@ -1188,7 +1245,7 @@ func (p *AnthropicProvider) convertMessage(msg types.Message) (anthropic.Message
 					// would be sent as nothing at all, and a model answering
 					// about an image it never received looks like a model being
 					// wrong. Counted so the loss is visible.
-					metrics.ParamDroppedTotal.WithLabelValues("anthropic", "image_unsupported").Inc()
+					metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "image_unsupported").Inc()
 					continue
 				}
 				if part.CacheControl != nil {

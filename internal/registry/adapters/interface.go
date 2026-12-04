@@ -29,7 +29,8 @@ type ProviderAdapter interface {
 	// ResolveAlias maps a "-latest"-style alias to a concrete model id, or
 	// returns the input unchanged when it is not an alias this adapter knows.
 	ResolveAlias(ctx context.Context, alias string) (string, error)
-	// GetProviderName is the provider key ("openai", "anthropic").
+	// GetProviderName is the provider key: the configured provider name
+	// ("openai", "anthropic", or a named vendor such as "mistral").
 	GetProviderName() string
 }
 

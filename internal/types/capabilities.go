@@ -4,7 +4,12 @@ import "time"
 
 // Provider capabilities and configuration
 type ProviderCapabilities struct {
-	ProviderName              string        `json:"provider_name"`
+	ProviderName string `json:"provider_name"`
+	// ProviderKind is the wire protocol ("openai" | "anthropic"). The name
+	// is the vendor's identity; the kind is only which API it speaks.
+	ProviderKind string `json:"provider_kind,omitempty"`
+	// DisplayName is the human label from the provider entry, if any.
+	DisplayName               string        `json:"display_name,omitempty"`
 	SupportedModels           []ModelInfo   `json:"supported_models"`
 	SupportsFunctions         bool          `json:"supports_functions"`
 	SupportsParallelFunctions bool          `json:"supports_parallel_functions"`
@@ -53,6 +58,10 @@ type ModelInfo struct {
 	RestrictedParams bool    `json:"restricted_params,omitempty" yaml:"restricted_params"`
 	InputCostPer1K   float64 `json:"input_cost_per_1k" yaml:"input_cost_per_1k"`
 	OutputCostPer1K  float64 `json:"output_cost_per_1k" yaml:"output_cost_per_1k"`
+	// Unpriced marks a model from a named provider entry that declares no
+	// price. Set by config resolution, never from YAML: zero cost fields are
+	// ambiguous (free vs. unknown), so a price must be declared explicitly.
+	Unpriced bool `json:"unpriced,omitempty" yaml:"-"`
 
 	// Provider-specific model info
 	ProviderModelID string   `json:"provider_model_id,omitempty" yaml:"provider_model_id"`

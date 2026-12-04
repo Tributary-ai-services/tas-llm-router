@@ -30,6 +30,15 @@ type OpenAIConfig struct {
 	OrgID   string            `yaml:"org_id"`
 	Models  []types.ModelInfo `yaml:"models"`
 	Timeout time.Duration     `yaml:"timeout"`
+
+	// Name is the provider's identity (metrics, billing, events, BYOK) when it
+	// is registered from a named entry; empty means the legacy "openai".
+	Name string `yaml:"-"`
+	// DisplayName is the human label from the provider entry, if any.
+	DisplayName string `yaml:"-"`
+	// Features overrides the vendor extensions this provider may be sent; nil
+	// means the first-party OpenAI set (the pre-named-provider behaviour).
+	Features *providers.Features `yaml:"-"`
 }
 
 // NewOpenAIProvider creates a new OpenAI provider instance
@@ -70,9 +79,25 @@ func (p *OpenAIProvider) clientFor(ctx context.Context) *openai.Client {
 	return openai.NewClientWithConfig(cc)
 }
 
-// GetProviderName returns the provider name
+// GetProviderName returns the provider's configured name -- its identity for
+// metrics, billing, events and BYOK. "openai" for the legacy entry.
 func (p *OpenAIProvider) GetProviderName() string {
+	if p.config != nil && p.config.Name != "" {
+		return p.config.Name
+	}
 	return "openai"
+}
+
+// ProviderKind reports the wire protocol (implements providers.KindReporter).
+func (p *OpenAIProvider) ProviderKind() providers.Kind { return providers.KindOpenAI }
+
+// Features reports the vendor extensions this provider may be sent
+// (implements providers.FeatureReporter).
+func (p *OpenAIProvider) Features() providers.Features {
+	if p.config != nil && p.config.Features != nil {
+		return *p.config.Features
+	}
+	return providers.NativeFeatures(providers.KindOpenAI)
 }
 
 // GetCapabilities returns the capabilities of the OpenAI provider
@@ -94,7 +119,9 @@ func (p *OpenAIProvider) hasRestrictedParams(model string) bool {
 
 func (p *OpenAIProvider) GetCapabilities() types.ProviderCapabilities {
 	return types.ProviderCapabilities{
-		ProviderName:              "openai",
+		ProviderName:              p.GetProviderName(),
+		DisplayName:               p.config.DisplayName,
+		ProviderKind:              string(providers.KindOpenAI),
 		SupportedModels:           p.config.Models,
 		SupportsFunctions:         true,
 		SupportsParallelFunctions: true,
@@ -107,8 +134,8 @@ func (p *OpenAIProvider) GetCapabilities() types.ProviderCapabilities {
 		SupportsVision:           false,
 		SupportsStructuredOutput: true,
 		SupportsStreaming:        true,
-		SupportsAssistants:       true,
-		SupportsBatch:            true,
+		SupportsAssistants:       p.Features().Assistants,
+		SupportsBatch:            p.Features().Batch,
 		MaxContextWindow:         128000, // GPT-4 context window
 		SupportedImageFormats:    []string{"png", "jpeg", "webp", "gif"},
 		CostPer1KTokens: types.CostStructure{
@@ -277,6 +304,11 @@ func (p *OpenAIProvider) EstimateCost(req *types.ChatRequest) (*types.CostEstima
 	if modelInfo == nil {
 		return nil, fmt.Errorf("model %s not found in configuration", req.Model)
 	}
+	if modelInfo.Unpriced {
+		// No price is not a price of $0: an unpriced model must never win
+		// cost-optimized routing by looking free.
+		return nil, fmt.Errorf("model %s on %s: %w", req.Model, p.GetProviderName(), providers.ErrUnpriced)
+	}
 
 	// Estimate input tokens (rough approximation)
 	inputTokens := p.estimateTokens(req)
@@ -367,7 +399,7 @@ func (p *OpenAIProvider) SupportsStrictMode() bool {
 
 // SupportsBatch implements BatchProvider
 func (p *OpenAIProvider) SupportsBatch() bool {
-	return true
+	return p.Features().Batch
 }
 
 // CreateBatch implements BatchProvider
@@ -429,7 +461,7 @@ func (p *OpenAIProvider) CreateBatch(ctx context.Context, req *types.BatchReques
 
 // SupportsAssistants implements AssistantProvider
 func (p *OpenAIProvider) SupportsAssistants() bool {
-	return true
+	return p.Features().Assistants
 }
 
 // CreateAssistant implements AssistantProvider
@@ -522,7 +554,7 @@ func (p *OpenAIProvider) convertToOpenAIRequest(req *types.ChatRequest) (*openai
 					case "text":
 						sb.WriteString(part.Text)
 					case "image_url":
-						metrics.ParamDroppedTotal.WithLabelValues("openai", "image_in_tool_result").Inc()
+						metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "image_in_tool_result").Inc()
 					}
 				}
 				openaiMsg.Content = sb.String()
@@ -608,7 +640,7 @@ func (p *OpenAIProvider) convertToOpenAIRequest(req *types.ChatRequest) (*openai
 		if !restricted || *req.Temperature == 1 {
 			openaiReq.Temperature = *req.Temperature
 		} else {
-			metrics.ParamDroppedTotal.WithLabelValues("openai", "temperature").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "temperature").Inc()
 		}
 	}
 	if req.MaxTokens != nil {
@@ -622,26 +654,26 @@ func (p *OpenAIProvider) convertToOpenAIRequest(req *types.ChatRequest) (*openai
 		if !restricted {
 			openaiReq.TopP = *req.TopP
 		} else {
-			metrics.ParamDroppedTotal.WithLabelValues("openai", "top_p").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "top_p").Inc()
 		}
 	}
 	if req.FrequencyPenalty != nil {
 		if !restricted {
 			openaiReq.FrequencyPenalty = *req.FrequencyPenalty
 		} else {
-			metrics.ParamDroppedTotal.WithLabelValues("openai", "frequency_penalty").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "frequency_penalty").Inc()
 		}
 	}
 	if req.PresencePenalty != nil {
 		if !restricted {
 			openaiReq.PresencePenalty = *req.PresencePenalty
 		} else {
-			metrics.ParamDroppedTotal.WithLabelValues("openai", "presence_penalty").Inc()
+			metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "presence_penalty").Inc()
 		}
 	}
 	if restricted && len(openaiReq.Stop) > 0 {
 		openaiReq.Stop = nil
-		metrics.ParamDroppedTotal.WithLabelValues("openai", "stop").Inc()
+		metrics.ParamDroppedTotal.WithLabelValues(p.GetProviderName(), "stop").Inc()
 	}
 	if req.Seed != nil {
 		openaiReq.Seed = req.Seed

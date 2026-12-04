@@ -17,6 +17,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/config"
 	"github.com/tributary-ai/llm-router-waf/internal/gatekeeper"
 	routermetrics "github.com/tributary-ai/llm-router-waf/internal/metrics"
+	"github.com/tributary-ai/llm-router-waf/internal/providers"
 	"github.com/tributary-ai/llm-router-waf/internal/providers/anthropic"
 	"github.com/tributary-ai/llm-router-waf/internal/providers/openai"
 	"github.com/tributary-ai/llm-router-waf/internal/registry"
@@ -24,6 +25,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/server"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
+	"github.com/tributary-ai/llm-router-waf/pkg/clear"
 )
 
 // Application represents the main application
@@ -192,15 +194,27 @@ func setupRegistry(router *routing.Router, srv *server.Server, cfg *config.Confi
 	reg := registry.New(store, logger)
 
 	// Build discovery adapters from the concrete providers (which satisfy the
-	// adapter interfaces — enforced at compile time above).
-	if p, ok := router.GetProvider("openai"); ok {
-		if lister, ok := p.(adapters.OpenAIModelLister); ok {
-			reg.RegisterAdapter("openai", adapters.NewOpenAIAdapter(lister, staticModels(cfg, "openai"), logger))
+	// adapter interfaces — enforced at compile time above). One per configured
+	// provider, keyed by NAME and chosen by KIND: an OpenAI-kind vendor is
+	// discovered through its own GET /models, an Anthropic-kind one by probing
+	// its configured models (Plan #23 R3).
+	resolved, _ := cfg.ResolvedProviders() // validated at load
+	for _, rp := range resolved {
+		p, ok := router.GetProvider(rp.Name)
+		if !ok {
+			continue
 		}
-	}
-	if p, ok := router.GetProvider("anthropic"); ok {
-		if prober, ok := p.(adapters.AnthropicModelProber); ok {
-			reg.RegisterAdapter("anthropic", adapters.NewAnthropicAdapter(prober, staticModels(cfg, "anthropic"), logger))
+		switch rp.Kind {
+		case providers.KindOpenAI:
+			if lister, ok := p.(adapters.OpenAIModelLister); ok {
+				a := adapters.NewOpenAIAdapter(lister, rp.Models, logger).
+					WithName(rp.Name, providers.IsFirstPartyEndpoint(rp.Kind, rp.BaseURL))
+				reg.RegisterAdapter(rp.Name, a)
+			}
+		case providers.KindAnthropic:
+			if prober, ok := p.(adapters.AnthropicModelProber); ok {
+				reg.RegisterAdapter(rp.Name, adapters.NewAnthropicAdapter(prober, rp.Models, logger).WithName(rp.Name))
+			}
 		}
 	}
 
@@ -241,16 +255,15 @@ func setupRegistry(router *routing.Router, srv *server.Server, cfg *config.Confi
 }
 
 // staticModels returns a provider's configured models (pricing/capabilities) to
-// enrich discovery, or nil when the provider isn't configured.
+// enrich discovery, or nil when no provider of that name is configured.
 func staticModels(cfg *config.Config, provider string) []types.ModelInfo {
-	switch provider {
-	case "openai":
-		if cfg.Providers.OpenAI != nil {
-			return cfg.Providers.OpenAI.Models
-		}
-	case "anthropic":
-		if cfg.Providers.Anthropic != nil {
-			return cfg.Providers.Anthropic.Models
+	resolved, err := cfg.ResolvedProviders()
+	if err != nil {
+		return nil
+	}
+	for _, rp := range resolved {
+		if rp.Name == provider {
+			return rp.Models
 		}
 	}
 	return nil
@@ -350,29 +363,48 @@ func setupLogger(logger *logrus.Logger, config config.LoggingConfig) error {
 	return nil
 }
 
-// registerProviders registers all configured providers with the router
+// registerProviders registers one provider per configured entry, under the
+// entry's NAME (its identity for metrics, billing, events and BYOK), building
+// the client its KIND names. The legacy providers.openai / providers.anthropic
+// keys arrive here as entries named "openai" and "anthropic", in that order,
+// exactly as they were registered before named providers existed.
 func registerProviders(router *routing.Router, cfg *config.Config, logger *logrus.Logger) error {
-	providersRegistered := 0
-
-	// Register OpenAI provider if configured
-	if cfg.Providers.OpenAI != nil && cfg.Providers.OpenAI.APIKey != "" {
-		openaiProvider := openai.NewOpenAIProvider(cfg.Providers.OpenAI, logger)
-		router.RegisterProvider("openai", openaiProvider)
-		logger.WithFields(logrus.Fields{
-			"provider": "openai",
-			"models":   len(cfg.Providers.OpenAI.Models),
-		}).Info("OpenAI provider registered")
-		providersRegistered++
+	resolved, err := cfg.ResolvedProviders()
+	if err != nil {
+		return err
 	}
+	providersRegistered := 0
+	for _, rp := range resolved {
+		if rp.APIKey == "" {
+			continue
+		}
+		p, err := buildProvider(rp, logger)
+		if err != nil {
+			return err
+		}
+		router.RegisterProvider(rp.Name, p)
+		// Declared prices become the cost table's rates for this name, so
+		// every accounting path (events, metrics, judge spend) prices the
+		// vendor without code. Legacy entries keep the in-binary table.
+		for model, rate := range rp.Priced {
+			clear.RegisterPricing(rp.Name, model, rate[0], rate[1])
+		}
+		routermetrics.SeedProvider(rp.Name)
 
-	// Register Anthropic provider if configured
-	if cfg.Providers.Anthropic != nil && cfg.Providers.Anthropic.APIKey != "" {
-		anthropicProvider := anthropic.NewAnthropicProvider(cfg.Providers.Anthropic, logger)
-		router.RegisterProvider("anthropic", anthropicProvider)
+		unpriced := 0
+		for _, m := range rp.Models {
+			if m.Unpriced {
+				unpriced++
+			}
+		}
 		logger.WithFields(logrus.Fields{
-			"provider": "anthropic",
-			"models":   len(cfg.Providers.Anthropic.Models),
-		}).Info("Anthropic provider registered")
+			"provider":        rp.Name,
+			"kind":            rp.Kind,
+			"base_url":        rp.BaseURL,
+			"models":          len(rp.Models),
+			"unpriced_models": unpriced,
+			"features":        rp.Features,
+		}).Info("Provider registered")
 		providersRegistered++
 	}
 
@@ -382,6 +414,26 @@ func registerProviders(router *routing.Router, cfg *config.Config, logger *logru
 
 	logger.WithField("count", providersRegistered).Info("Provider registration completed")
 	return nil
+}
+
+// buildProvider constructs the client a resolved entry's kind names.
+func buildProvider(rp config.ResolvedProvider, logger *logrus.Logger) (providers.LLMProvider, error) {
+	features := rp.Features
+	switch rp.Kind {
+	case providers.KindOpenAI:
+		return openai.NewOpenAIProvider(&openai.OpenAIConfig{
+			APIKey: rp.APIKey, BaseURL: rp.BaseURL, OrgID: rp.OrgID,
+			Models: rp.Models, Timeout: rp.Timeout,
+			Name: rp.Name, DisplayName: rp.DisplayName, Features: &features,
+		}, logger), nil
+	case providers.KindAnthropic:
+		return anthropic.NewAnthropicProvider(&anthropic.AnthropicConfig{
+			APIKey: rp.APIKey, BaseURL: rp.BaseURL,
+			Models: rp.Models, Timeout: rp.Timeout,
+			Name: rp.Name, DisplayName: rp.DisplayName, Features: &features,
+		}, logger), nil
+	}
+	return nil, fmt.Errorf("provider %q: unknown kind %q", rp.Name, rp.Kind)
 }
 
 // printUsage prints application usage information

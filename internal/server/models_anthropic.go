@@ -32,17 +32,30 @@ func (s *Server) writeAnthropicModelList(w http.ResponseWriter, caps map[string]
 	_ = json.NewEncoder(w).Encode(list)
 }
 
+// speaksAnthropic reports whether a provider serves the Anthropic Messages
+// protocol. This decides which models the Anthropic SDK's models.list() sees,
+// which is a question about the WIRE PROTOCOL (kind), not about which vendor
+// it is: a named Anthropic-compatible vendor belongs in that list, and the
+// legacy name "anthropic" is only the fallback for a provider that does not
+// report its kind (Plan #23 R2).
+func speaksAnthropic(pName string, pc types.ProviderCapabilities) bool {
+	if pc.ProviderKind != "" {
+		return pc.ProviderKind == "anthropic"
+	}
+	owner := pc.ProviderName
+	if owner == "" {
+		owner = pName
+	}
+	return owner == "anthropic"
+}
+
 // anthropicModels collects the Anthropic-owned models across providers, deduped
 // and sorted by id, in Anthropic's model shape.
 func (s *Server) anthropicModels(caps map[string]types.ProviderCapabilities) []types.AnthropicModel {
 	seen := make(map[string]struct{})
 	var out []types.AnthropicModel
 	for pName, pc := range caps {
-		owner := pc.ProviderName
-		if owner == "" {
-			owner = pName
-		}
-		if owner != "anthropic" {
+		if !speaksAnthropic(pName, pc) {
 			continue
 		}
 		for _, m := range pc.SupportedModels {
@@ -68,11 +81,7 @@ func (s *Server) anthropicModels(caps map[string]types.ProviderCapabilities) []t
 // no Anthropic-owned provider offers it (caller then 404s).
 func (s *Server) writeAnthropicModel(w http.ResponseWriter, caps map[string]types.ProviderCapabilities, id string) bool {
 	for pName, pc := range caps {
-		owner := pc.ProviderName
-		if owner == "" {
-			owner = pName
-		}
-		if owner != "anthropic" {
+		if !speaksAnthropic(pName, pc) {
 			continue
 		}
 		for _, m := range pc.SupportedModels {

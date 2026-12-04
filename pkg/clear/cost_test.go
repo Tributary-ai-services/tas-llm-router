@@ -213,3 +213,27 @@ func TestCacheReadMultiplier_UnknownModelFallsBackToStandard(t *testing.T) {
 		t.Errorf("opus-5-5 multiplier = %v, want 0.05", m)
 	}
 }
+
+// Plan #23 R3: a configured entry's price is authoritative for its own vendor
+// name, a 0/0 declaration is a real (free) price, and an undeclared model
+// stays unpriced.
+func TestRegisterPricing(t *testing.T) {
+	ResetConfigPricing()
+	t.Cleanup(ResetConfigPricing)
+
+	if _, _, ok := LookupPricing("vllm", "qwen"); ok {
+		t.Fatal("undeclared model must be unpriced")
+	}
+	RegisterPricing("vllm", "qwen", 0, 0)
+	if in, out, ok := LookupPricing("vllm", "qwen"); !ok || in != 0 || out != 0 {
+		t.Errorf("declared free model = %v/%v/%v, want priced at 0", in, out, ok)
+	}
+	RegisterPricing("mistral", "large", 0.002, 0.006)
+	if c, ok := DollarCost("mistral", "large", 1000, 1000); !ok || c < 0.0079 || c > 0.0081 {
+		t.Errorf("DollarCost = %v/%v", c, ok)
+	}
+	// The built-in table is untouched for the legacy names.
+	if _, _, ok := LookupPricing("openai", "gpt-4o"); !ok {
+		t.Error("built-in pricing lost")
+	}
+}
