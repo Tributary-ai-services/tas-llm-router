@@ -38,6 +38,17 @@ func WithSelection(ctx context.Context, sel resilience.Selection, sw resilience.
 	if sel.IsZero() && sw.IsZero() && len(verbosity) == 0 {
 		return ctx
 	}
+	// Weight keys are provider names from a route rule: normalised like chain
+	// tiers and pins, so "Mistral" weights the provider named "mistral"
+	// instead of an arm that can never be eligible (Plan #23 R5). Copied, so
+	// the resolver's cached Selection is not mutated.
+	if len(sel.Weights) > 0 {
+		w := make(map[string]int, len(sel.Weights))
+		for k, v := range sel.Weights {
+			w[NormalizeProviderName(k)] += v
+		}
+		sel.Weights = w
+	}
 	return context.WithValue(ctx, selectionKey{}, selectionCtx{
 		Selection: sel, Switching: sw, Verbosity: verbosity, StabilityKey: stabilityKey,
 	})

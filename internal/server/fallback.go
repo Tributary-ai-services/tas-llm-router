@@ -7,6 +7,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	routermetrics "github.com/tributary-ai/llm-router-waf/internal/metrics"
 	"github.com/tributary-ai/llm-router-waf/internal/providers"
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
@@ -110,6 +111,7 @@ func (s *Server) walkChainFrom(
 	if !chain.Configured() {
 		return nil, err
 	}
+	routed := metadata.Provider
 	for pos := 1; ; pos++ {
 		class, eligible := breaker.ClassifyFailure(err)
 		if !eligible {
@@ -167,8 +169,22 @@ func (s *Server) walkChainFrom(
 		}
 		s.router.ApplyOutputCap(ctx, tier.Provider, tier.Model, req)
 
-		resp, err = s.attempt(ctx, req, next, metadata)
+		// A tier on another provider gets that provider's own key (Plan #23
+		// R4). A BYOK-only tenant with no key for it skips the tier rather
+		// than spending the shared key it declared off-limits.
+		tctx, kd := s.keyForFallback(ctx, tier.Provider)
+		if kd.refused {
+			metadata.RoutingReason = append(metadata.RoutingReason,
+				"skipped tier "+strconv.Itoa(tier.Position)+": BYOK-only account with no stored "+tier.Provider+" key")
+			routermetrics.ObserveProviderFallback(routed, tier.Provider, fallbackPathChain, "skipped_byok")
+			// Keep the previous failure: the chain advances on ITS class.
+			continue
+		}
+
+		resp, err = s.attempt(tctx, req, next, metadata)
 		if err == nil {
+			recordFallbackServed(ctx, routed, tier.Provider, tier.Model, fallbackPathChain,
+				metadata.FailedProviders, kd)
 			// Recorded from the tier that actually served, not the one we
 			// intended: sticking the next turn to a provider that just failed
 			// would be worse than no affinity at all.

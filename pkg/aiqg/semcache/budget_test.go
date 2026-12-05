@@ -91,7 +91,7 @@ func TestLoop_StopsGradingAtDailyCap(t *testing.T) {
 		PairSinkFunc(func(context.Context, JudgedPair) error { return nil }),
 		NewSimCalibrator(0, 0),
 		NewDailyBudget(0.50), 32)
-	go loop.Run(t.Context())
+	runLoop(t, loop)
 
 	for i := range 10 {
 		loop.Enqueue(Sample{Query: itoa(i), CachedAnswer: "x", Similarity: 0.98, Observed: StateShadowHit})
@@ -126,7 +126,7 @@ func TestLoop_PerTenantBudget(t *testing.T) {
 		NewSimCalibrator(0, 0),
 		NewDailyBudget(100), // generous GLOBAL ceiling
 		64)
-	go loop.Run(t.Context())
+	runLoop(t, loop)
 
 	// Tenant A: $0.50 cap → one grade consumes it. Tenant B: no cap.
 	for range 6 {

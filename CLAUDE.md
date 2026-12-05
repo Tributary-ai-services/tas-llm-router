@@ -124,7 +124,7 @@ The customer-facing ingress authenticates on the **gateway token** (`tas_qg_live
 ### Management
 - `GET /health` - Health check endpoint
 - `GET /metrics` - Prometheus metrics endpoint
-- `GET /v1/providers` - Provider status and health information
+- `GET /v1/providers` - Registered provider names, plus `details: [{name, kind, display_name, base_url}]` (Plan #23 R4; base_url has userinfo/query stripped). aiqg-dashboard-be reads it to validate provider names and probe BYOK keys
 - `GET /v1/capabilities` - Per-provider capability matrix
 
 ## Integration Points
@@ -184,6 +184,8 @@ providers:
 - A non-first-party `base_url` defaults to the conservative feature set (all extensions off); an unsupported extension is stripped and counted on `aiqg_param_dropped_total{vendor=<name>}`, never sent.
 - The legacy `providers.openai` / `providers.anthropic` keys still work and resolve to entries named `openai` and `anthropic` with the first-party features. Duplicate names and unknown kinds fail startup.
 - The pod mounts no config file today (env-only), so a list entry needs a mounted config file to take effect.
+- **BYOK keys are bound to a provider name** (`internal/upstreamkey`): `With(ctx, name, key)` / `For(ctx, name)`. A provider only ever reads a key bound to its own name, and every path that calls a *different* provider (the caller's `fallback_config`, a failover-chain tier) re-resolves through `keyForFallback` (`internal/server/byok_fallback.go`): stored key for that provider → shared key if allowed → skip for BYOK-only. Never put an unbound key on a context.
+- A served cross-provider fallback restamps the event's `vendor`/`model`/`credential_source` and adds `routed_vendor` + `fallback_from`; counted on `llm_router_provider_fallback_total{from,to,path,outcome}`.
 
 ## Important Notes
 

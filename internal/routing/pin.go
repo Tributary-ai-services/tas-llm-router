@@ -19,6 +19,9 @@ type pinnedProviderKey struct{}
 // WithPinnedProvider returns a context carrying a provider the router should
 // prefer over its configured strategy. Empty name is a no-op.
 func WithPinnedProvider(ctx context.Context, provider string) context.Context {
+	// Normalised like chain tiers: the router's map is keyed by the
+	// configured (lower-case) name.
+	provider = NormalizeProviderName(provider)
 	if provider == "" {
 		return ctx
 	}

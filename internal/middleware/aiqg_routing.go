@@ -85,6 +85,13 @@ type Routing struct {
 	credentialSource string
 	credentialID     string
 
+	// Cross-provider fallback (Plan #23 R5, groundwork for B4's vendor-switch
+	// feed). routedVendor is the provider routing first chose, set only when a
+	// DIFFERENT provider ended up serving; fallbackFrom lists every provider
+	// name that failed (or was skipped) before the one that served, in order.
+	routedVendor string
+	fallbackFrom []string
+
 	// Routing-layer retry metadata for the MVP Reliability proxy.
 	// attemptCount=0 means unset; 1 = clean first try.
 	attemptCount int
@@ -275,6 +282,11 @@ type RoutingSnapshot struct {
 	CredentialSource string
 	CredentialID     string
 
+	// Cross-provider fallback (Plan #23 R5). Empty unless a provider other
+	// than the routed one served. Provider NAMES, never kinds.
+	RoutedVendor string
+	FallbackFrom []string
+
 	// Routing-layer retry signals (from types.RouterMetadata).
 	// RetrySet distinguishes "router didn't surface metadata" (no
 	// score) from "1 attempt, no fallback" (Healthy score).
@@ -397,6 +409,8 @@ func (r *Routing) Snapshot() RoutingSnapshot {
 		ApplicabilitySet:           r.applicabilitySet,
 		CredentialSource:           r.credentialSource,
 		CredentialID:               r.credentialID,
+		RoutedVendor:               r.routedVendor,
+		FallbackFrom:               append([]string(nil), r.fallbackFrom...),
 		AttemptCount:               r.attemptCount,
 		FallbackUsed:               r.fallbackUsed,
 		RetrySet:                   r.retrySet,
@@ -804,6 +818,47 @@ func StampCredentialSource(ctx context.Context, source, credentialID string) {
 	defer r.mu.Unlock()
 	if r.credentialSource == "" {
 		r.credentialSource = source
+		r.credentialID = credentialID
+	}
+}
+
+// StampFallbackServed records that a provider OTHER than the routed one served
+// the request (Plan #23 R5). Unlike the first-write-wins stamps above it
+// overwrites: the vendor, model and credential source on the event must
+// describe the call that actually produced the response, because cost is
+// priced and billed against them. Before this, a fallback response was priced
+// against the provider that had just failed.
+//
+// from lists the provider names that failed or were skipped, in order; the
+// routed vendor (the first stamped) is kept as RoutedVendor. model may be ""
+// when the fallback kept the caller's model. When served equals the stamped
+// vendor only the model is restamped, so a same-provider tier is not reported
+// as a switch.
+func StampFallbackServed(ctx context.Context, served, model string, from []string, credentialSource, credentialID string) {
+	r := RoutingFromContext(ctx)
+	if r == nil || served == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.vendor == served {
+		// Same provider, another model (a chain tier may do that): the model
+		// is what changed, so it is the only thing restamped.
+		if model != "" {
+			r.model = model
+		}
+		return
+	}
+	if r.routedVendor == "" {
+		r.routedVendor = r.vendor
+	}
+	r.vendor = served
+	if model != "" {
+		r.model = model
+	}
+	r.fallbackFrom = append([]string(nil), from...)
+	if credentialSource != "" {
+		r.credentialSource = credentialSource
 		r.credentialID = credentialID
 	}
 }
