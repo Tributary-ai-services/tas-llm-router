@@ -446,6 +446,20 @@ var (
 		[]string{"from", "to"},
 	)
 
+	// ProviderFallbackTotal counts requests served by a provider other than the
+	// one routing chose (Plan #23 R5), labelled by provider NAME. outcome is
+	// "served" when the fallback provider answered, or "skipped_byok" when it
+	// was passed over because the tenant is BYOK-only with no stored key for
+	// it. path is "request_fallback" (the caller's fallback_config) or "chain"
+	// (a route rule's failover chain). Groundwork for B4's vendor-switch feed.
+	ProviderFallbackTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llm_router_provider_fallback_total",
+			Help: "Cross-provider fallbacks by routed provider, fallback provider, path and outcome.",
+		},
+		[]string{"from", "to", "path", "outcome"},
+	)
+
 	// ModelAliasResolutionTotal counts alias→model resolutions done at routing.
 	ModelAliasResolutionTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -471,6 +485,7 @@ func init() {
 		RegistrySyncDuration,
 		RegistrySyncTotal,
 		ModelFallbackTotal,
+		ProviderFallbackTotal,
 		ModelAliasResolutionTotal,
 		ModelValidationTotal,
 		StreamEmptyTotal,
@@ -491,6 +506,11 @@ func ObserveRegistrySync(provider string, d time.Duration, ok bool) {
 // ObserveModelFallback records a registry fallback from one model to another.
 func ObserveModelFallback(from, to string) {
 	ModelFallbackTotal.WithLabelValues(from, to).Inc()
+}
+
+// ObserveProviderFallback records one cross-provider fallback decision.
+func ObserveProviderFallback(from, to, path, outcome string) {
+	ProviderFallbackTotal.WithLabelValues(from, to, path, outcome).Inc()
 }
 
 // ObserveAliasResolution records an alias→model resolution.

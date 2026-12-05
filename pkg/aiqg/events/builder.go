@@ -169,6 +169,12 @@ type RoutingView struct {
 	CredentialSource string
 	CredentialID     string
 
+	// Cross-provider fallback (Plan #23 R5): the provider routing first chose
+	// and every provider name that failed before the one that served. Empty
+	// unless a different provider served.
+	RoutedVendor string
+	FallbackFrom []string
+
 	// Routing-layer retry signals from types.RouterMetadata. Drive
 	// the MVP Reliability score (a gateway-fulfillment proxy for
 	// the spec's pass@k). RetrySet=false means the routing layer
@@ -786,6 +792,8 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		AffinityReason:             routing.AffinityReason,
 		CredentialSource:           routing.CredentialSource,
 		CredentialID:               routing.CredentialID,
+		RoutedVendor:               routing.RoutedVendor,
+		FallbackFrom:               routing.FallbackFrom,
 		Streamed:                   snap.ChunkCount > 0,
 		ChunkCount:                 snap.ChunkCount,
 		ContentChunkCount:          snap.ContentChunkCount,

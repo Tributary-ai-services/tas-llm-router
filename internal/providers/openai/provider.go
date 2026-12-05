@@ -65,7 +65,8 @@ func NewOpenAIProvider(config *OpenAIConfig, logger *logrus.Logger) *OpenAIProvi
 // (Plan #14), or the statically-configured client when none is set. Inert until
 // a tenant stores a key, so default traffic is unchanged.
 func (p *OpenAIProvider) clientFor(ctx context.Context) *openai.Client {
-	key := upstreamkey.From(ctx)
+	// For, not From: a key resolved for another provider is never ours to send.
+	key := upstreamkey.For(ctx, p.GetProviderName())
 	if key == "" {
 		return p.client
 	}
@@ -86,6 +87,16 @@ func (p *OpenAIProvider) GetProviderName() string {
 		return p.config.Name
 	}
 	return "openai"
+}
+
+// EndpointBaseURL is the base URL this provider calls (implements
+// providers.EndpointReporter): the configured base_url, or the OpenAI default.
+// For kind openai it includes the API version path, as the SDK's does.
+func (p *OpenAIProvider) EndpointBaseURL() string {
+	if p.config != nil && p.config.BaseURL != "" {
+		return p.config.BaseURL
+	}
+	return openai.DefaultConfig("").BaseURL
 }
 
 // ProviderKind reports the wire protocol (implements providers.KindReporter).

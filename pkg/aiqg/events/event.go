@@ -297,6 +297,16 @@ type ResponseEvent struct {
 	CredentialSource string `json:"credential_source,omitempty"`
 	CredentialID     string `json:"credential_id,omitempty"`
 
+	// Cross-provider fallback (Plan #23 R5; groundwork for B4's "traffic moved
+	// to vendor X" feed). Present only when a provider OTHER than the one
+	// routing chose served this response; then Vendor/Model above name the
+	// provider that served (and that cost is priced against), RoutedVendor
+	// names the one routing chose, and FallbackFrom lists, in order, every
+	// provider NAME that failed or was skipped before it. Additive, omitempty:
+	// a response served by its routed provider is byte-identical to before.
+	RoutedVendor string   `json:"routed_vendor,omitempty"`
+	FallbackFrom []string `json:"fallback_from,omitempty"`
+
 	// Streaming telemetry (from timing snapshot)
 	Streamed          bool `json:"streamed"`
 	ChunkCount        int  `json:"chunk_count"`

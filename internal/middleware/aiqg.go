@@ -1059,6 +1059,8 @@ func routingView(r *Routing) events.RoutingView {
 		FinishReason:               s.FinishReason,
 		CredentialSource:           s.CredentialSource,
 		CredentialID:               s.CredentialID,
+		RoutedVendor:               s.RoutedVendor,
+		FallbackFrom:               s.FallbackFrom,
 		AttemptCount:               s.AttemptCount,
 		FallbackUsed:               s.FallbackUsed,
 		RetrySet:                   s.RetrySet,
@@ -1461,4 +1463,10 @@ func WithResolvedEnforcementForTest(ctx context.Context, mode resilience.Mode, a
 		RuleActions: actions,
 	})
 	return context.WithValue(ctx, bundleResolutionCtxKey{}, h)
+}
+
+// WithResolvedTenantForTest sets the resolved tenant without running token
+// resolution. Test-only: the production path always comes from the ingress.
+func WithResolvedTenantForTest(ctx context.Context, tenantID string) context.Context {
+	return withResolvedTenant(ctx, tenantID)
 }

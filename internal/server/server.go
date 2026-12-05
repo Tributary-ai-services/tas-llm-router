@@ -1574,36 +1574,23 @@ func (s *Server) applyBYOKKey(w http.ResponseWriter, r *http.Request, vendor str
 	//    NOT the raw Authorization header, which historically was required by
 	//    the gate but never forwarded, so clients may send a placeholder there;
 	//    injecting that would break them. Raw Authorization stays ignored → TAS
-	//    key, exactly as today.
+	//    key, exactly as today. The key is bound to the routed provider's name,
+	//    so a later fallback to another provider never sends it there.
 	if perReq := bearerKey(vendorUpstreamKey(ctx)); perReq != "" {
 		middleware.StampCredentialSource(ctx, "upstream_header", "")
-		return r.WithContext(upstreamkey.With(ctx, perReq))
+		return r.WithContext(upstreamkey.With(ctx, vendor, perReq))
 	}
 
-	// 2. Stored credential for (tenant, vendor).
-	res, err := s.credResolver.Resolve(ctx, tenant, vendor)
-	if err != nil {
-		// Resolver blip → degrade to the TAS shared key rather than fail the
-		// request. Logged once; the event records tas_shared.
-		s.logger.WithError(err).WithField("vendor", vendor).
-			Warn("BYOK credential resolve failed; using TAS shared key")
-		middleware.StampCredentialSource(ctx, "tas_shared", "")
-		return r
+	// 2 + 3. Stored credential for (tenant, vendor), else the shared key when
+	//        the tenant allows it.
+	nctx, d := s.resolveStoredKey(ctx, tenant, vendor)
+	if d.refused {
+		s.writeErrorCtx(w, r, http.StatusPaymentRequired,
+			fmt.Sprintf("provider_key_required: no stored %s credential for this account and shared-key fallback is disabled", vendor))
+		return nil
 	}
-	if res.Found {
-		middleware.StampCredentialSource(ctx, "stored", res.CredentialID)
-		return r.WithContext(upstreamkey.With(ctx, res.APIKey))
-	}
-
-	// 3. No stored key. Fall back to the TAS shared key, or hard-fail if the
-	//    tenant is BYOK-only.
-	if res.AllowSharedFallback {
-		middleware.StampCredentialSource(ctx, "tas_shared", "")
-		return r
-	}
-	s.writeErrorCtx(w, r, http.StatusPaymentRequired,
-		fmt.Sprintf("provider_key_required: no stored %s credential for this account and shared-key fallback is disabled", vendor))
-	return nil
+	middleware.StampCredentialSource(ctx, d.source, d.credentialID)
+	return r.WithContext(nctx)
 }
 
 // vendorUpstreamKey reads the customer-supplied TAS-Upstream-Authorization from
@@ -2900,6 +2887,7 @@ func (s *Server) attemptCompletionWithRetry(ctx context.Context, req *types.Chat
 func (s *Server) attemptCompletionFallback(ctx context.Context, req *types.ChatRequest, metadata *types.RouterMetadata) (*types.ChatResponse, error) {
 	// Get fallback providers from router (this would need to be implemented)
 	fallbackProviders := s.getFallbackProviders(req, metadata)
+	routed := metadata.Provider
 
 	for _, providerName := range fallbackProviders {
 		if contains(metadata.FailedProviders, providerName) {
@@ -2911,13 +2899,22 @@ func (s *Server) attemptCompletionFallback(ctx context.Context, req *types.ChatR
 			continue
 		}
 
+		// Each provider gets its own key decision (Plan #23 R4): the routed
+		// provider's key is never sent to this one.
+		pctx, kd := s.keyForFallback(ctx, providerName)
+		if kd.refused {
+			s.skipFallbackBYOK(metadata, routed, providerName, fallbackPathRequest)
+			continue
+		}
+
 		s.logger.WithField("fallback_provider", providerName).Info("Trying fallback provider")
 
-		resp, err := s.attemptCompletionWithRetry(ctx, req, provider, providerName, req.RetryConfig)
+		resp, err := s.attemptCompletionWithRetry(pctx, req, provider, providerName, req.RetryConfig)
 		if err == nil {
 			metadata.Provider = providerName
 			metadata.FallbackUsed = true
 			metadata.RoutingReason = append(metadata.RoutingReason, fmt.Sprintf("Fallback to %s", providerName))
+			recordFallbackServed(ctx, routed, providerName, "", fallbackPathRequest, metadata.FailedProviders, kd)
 			return resp, nil
 		}
 
@@ -2930,6 +2927,7 @@ func (s *Server) attemptCompletionFallback(ctx context.Context, req *types.ChatR
 // attemptStreamingFallback tries fallback providers for streaming
 func (s *Server) attemptStreamingFallback(ctx context.Context, req *types.ChatRequest, metadata *types.RouterMetadata) (<-chan *types.ChatChunk, error) {
 	fallbackProviders := s.getFallbackProviders(req, metadata)
+	routed := metadata.Provider
 
 	for _, providerName := range fallbackProviders {
 		if contains(metadata.FailedProviders, providerName) {
@@ -2941,13 +2939,21 @@ func (s *Server) attemptStreamingFallback(ctx context.Context, req *types.ChatRe
 			continue
 		}
 
+		// Each provider gets its own key decision (Plan #23 R4).
+		pctx, kd := s.keyForFallback(ctx, providerName)
+		if kd.refused {
+			s.skipFallbackBYOK(metadata, routed, providerName, fallbackPathRequest)
+			continue
+		}
+
 		s.logger.WithField("fallback_provider", providerName).Info("Trying fallback streaming provider")
 
-		chunks, err := provider.StreamCompletion(ctx, req)
+		chunks, err := provider.StreamCompletion(pctx, req)
 		if err == nil {
 			metadata.Provider = providerName
 			metadata.FallbackUsed = true
 			metadata.RoutingReason = append(metadata.RoutingReason, fmt.Sprintf("Fallback to %s", providerName))
+			recordFallbackServed(ctx, routed, providerName, "", fallbackPathRequest, metadata.FailedProviders, kd)
 			return chunks, nil
 		}
 
@@ -3033,6 +3039,11 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 	response := map[string]interface{}{
 		"providers": providers,
 		"count":     len(providers),
+		// Additive (Plan #23 R4): what each configured provider IS, keyed by
+		// name, so the dashboard can list providers by display name, validate
+		// a BYOK provider name, and probe a stored key against the right
+		// endpoint. "providers" stays a bare name list for existing readers.
+		"details": providerDetails(s.router, providers),
 	}
 
 	w.Header().Set("Content-Type", "application/json")

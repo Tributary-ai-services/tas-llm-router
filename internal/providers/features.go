@@ -145,6 +145,13 @@ type KindReporter interface {
 	ProviderKind() Kind
 }
 
+// EndpointReporter is implemented by providers that can say which base URL
+// they call (Plan #23 R4). The dashboard uses it to probe a stored BYOK key
+// against the vendor that key is for.
+type EndpointReporter interface {
+	EndpointBaseURL() string
+}
+
 // FeaturesOf returns p's feature set. A provider that does not report one (a
 // test double, say) is assumed to support whatever optional interfaces it
 // implements, which is how the server decided before features existed.

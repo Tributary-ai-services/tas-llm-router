@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"strings"
 
 	resilience "github.com/Tributary-ai-services/aether-shared/go-aiqg-resilience"
 
@@ -43,8 +44,29 @@ type Chain struct {
 
 // NewChain builds a walker. Both arguments may be nil, yielding a chain that
 // never advances — so callers need no nil checks.
+//
+// Tier provider names are normalised (trimmed, lower-cased) here, once, because
+// the router's provider map is keyed by the configured name, which startup
+// requires to be lower-case. A rule saved as "Mistral" names the provider
+// "mistral"; matching it exactly would skip that tier silently (Plan #23 R5).
+// The caller's Fallback is not mutated.
 func NewChain(f *resilience.Fallback, c *resilience.Constraints) *Chain {
+	if f != nil && len(f.Chain) > 0 {
+		cp := *f
+		cp.Chain = make([]resilience.ChainEntry, len(f.Chain))
+		for i, e := range f.Chain {
+			e.Provider = NormalizeProviderName(e.Provider)
+			cp.Chain[i] = e
+		}
+		f = &cp
+	}
 	return &Chain{fallback: f, constraints: c}
+}
+
+// NormalizeProviderName maps a provider name from tenant configuration (a
+// route rule's pin or failover tier) onto the router's key for it.
+func NormalizeProviderName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 // Configured reports whether any failover tier exists.

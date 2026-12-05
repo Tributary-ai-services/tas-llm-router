@@ -49,7 +49,8 @@ type evalKeyDecision struct {
 //
 // Called AFTER Route, because the key is per-(tenant, vendor) and the vendor is
 // only known once routing has picked a provider. Providers read the override
-// per call via upstreamkey.From in clientFor, so setting it on the context
+// per call via upstreamkey.For in clientFor, which only returns a key bound to
+// that provider's own name, so setting it on the context
 // reaches the outbound request.
 func (jr *judgeRunner) resolveEvalKey(ctx context.Context, a *evalAttribution, vendor string) evalKeyDecision {
 	// BYOK unconfigured, or an unattributed call: nothing to resolve against.
@@ -69,7 +70,7 @@ func (jr *judgeRunner) resolveEvalKey(ctx context.Context, a *evalAttribution, v
 
 	if res.Found {
 		metrics.EvalCredentialSourceTotal.WithLabelValues(a.Path, metrics.EvalCredTenantStored).Inc()
-		return evalKeyDecision{ctx: upstreamkey.With(ctx, res.APIKey)}
+		return evalKeyDecision{ctx: upstreamkey.With(ctx, vendor, res.APIKey)}
 	}
 
 	if !res.AllowSharedFallback {
@@ -78,5 +79,9 @@ func (jr *judgeRunner) resolveEvalKey(ctx context.Context, a *evalAttribution, v
 	}
 
 	metrics.EvalCredentialSourceTotal.WithLabelValues(a.Path, metrics.EvalCredTASShared).Inc()
-	return evalKeyDecision{ctx: ctx}
+	// Without: the request's own key may be on ctx, bound to the vendor that
+	// served it. It is not this tenant's consent to anything here, so the
+	// shared-fallback path drops it explicitly rather than relying on the
+	// binding alone.
+	return evalKeyDecision{ctx: upstreamkey.Without(ctx)}
 }

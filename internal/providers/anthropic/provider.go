@@ -69,7 +69,8 @@ func NewAnthropicProvider(config *AnthropicConfig, logger *logrus.Logger) *Anthr
 // override branch is inert until a tenant stores a key, so default traffic is
 // unchanged. SDK client construction is a cheap HTTP-wrapper build.
 func (p *AnthropicProvider) clientFor(ctx context.Context) *anthropic.Client {
-	key := upstreamkey.From(ctx)
+	// For, not From: a key resolved for another provider is never ours to send.
+	key := upstreamkey.For(ctx, p.GetProviderName())
 	if key == "" {
 		return p.client
 	}
@@ -88,6 +89,20 @@ func (p *AnthropicProvider) GetProviderName() string {
 		return p.config.Name
 	}
 	return "anthropic"
+}
+
+// defaultAnthropicBaseURL is the SDK's own default host. Anthropic paths are
+// rooted at /v1 below it.
+const defaultAnthropicBaseURL = "https://api.anthropic.com"
+
+// EndpointBaseURL is the base URL this provider calls (implements
+// providers.EndpointReporter): the configured base_url, or the Anthropic
+// default. For kind anthropic it EXCLUDES the /v1 path, as the SDK's does.
+func (p *AnthropicProvider) EndpointBaseURL() string {
+	if p.config != nil && p.config.BaseURL != "" {
+		return p.config.BaseURL
+	}
+	return defaultAnthropicBaseURL
 }
 
 // ProviderKind reports the wire protocol (implements providers.KindReporter).

@@ -219,7 +219,7 @@ func TestLoop_EndToEnd(t *testing.T) {
 	})
 	loop := NewLoop(grader, sink, NewSimCalibrator(0.5, 1), NewDailyBudget(1.0), 8)
 
-	go loop.Run(t.Context())
+	runLoop(t, loop)
 
 	// 3 would-hits: 2 correct, 1 false hit (base-card answer).
 	loop.Enqueue(Sample{Query: "reserve fees", CachedAnswer: "reserve fee is $550", Similarity: 0.98, Observed: StateShadowHit})
@@ -267,7 +267,7 @@ func TestLoop_EnqueueDropsWhenFull(t *testing.T) {
 		return Verdict{Correct: true}, nil
 	})
 	loop := NewLoop(grader, PairSinkFunc(func(context.Context, JudgedPair) error { return nil }), NewSimCalibrator(0, 0), nil, 2)
-	go loop.Run(t.Context())
+	runLoop(t, loop)
 
 	// Enqueue far more than capacity while the worker is blocked; Enqueue must
 	// never block, and the excess must be counted as dropped.
