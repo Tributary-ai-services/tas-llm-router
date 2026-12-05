@@ -472,6 +472,12 @@ type TokenAccounting struct {
 	OutputCostUSD       float64 `json:"output_cost_usd"`
 	TotalCostUSD        float64 `json:"total_cost_usd"`
 	ModelPricingVersion string  `json:"model_pricing_version,omitempty"`
+	// Unpriced is true when the vendor:model has no known price, so the
+	// dollar fields above are ABSENT information, not $0. Additive and
+	// omitempty: a priced event serialises exactly as before, and a consumer
+	// that predates the field still sees the old zeros (plus, as before, no
+	// model_pricing_version). Plan #23 R3.
+	Unpriced bool `json:"unpriced,omitempty"`
 
 	// --- Cache-aware accounting (Anthropic prompt caching) ---
 	// Additive + omitempty; populated only when the vendor reported cache

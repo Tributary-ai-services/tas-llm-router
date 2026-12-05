@@ -3,6 +3,7 @@ package clear
 import (
 	"math"
 	"strings"
+	"sync"
 )
 
 // PricingVersion is the identifier of the per-model pricing table baked
@@ -99,6 +100,34 @@ var modelPricing = map[string]modelPricingEntry{
 	"anthropic:claude-3-haiku-20240307":    {InputCostPer1K: 0.00025, OutputCostPer1K: 0.00125},
 }
 
+// configPricing holds rates declared by named provider entries in config
+// (Plan #23 R3: "prices come from the entry"). It is consulted BEFORE the
+// in-binary table, so an entry's declared price is authoritative for its own
+// vendor name. A model an entry does not price is simply absent, and so is
+// unpriced -- never $0. A declared 0/0 (a self-hosted model) IS a price.
+var (
+	configPricingMu sync.RWMutex
+	configPricing   = map[string]modelPricingEntry{}
+)
+
+// RegisterPricing records a configured vendor:model rate pair. Called once per
+// priced model at startup by provider registration.
+func RegisterPricing(vendor, model string, inputPer1K, outputPer1K float64) {
+	if vendor == "" || model == "" {
+		return
+	}
+	configPricingMu.Lock()
+	configPricing[vendor+":"+model] = modelPricingEntry{InputCostPer1K: inputPer1K, OutputCostPer1K: outputPer1K}
+	configPricingMu.Unlock()
+}
+
+// ResetConfigPricing clears every configured rate. For tests.
+func ResetConfigPricing() {
+	configPricingMu.Lock()
+	configPricing = map[string]modelPricingEntry{}
+	configPricingMu.Unlock()
+}
+
 // LookupPricing returns the rates for a vendor:model pair, or false if
 // the combination isn't in the table. Exported so events.Build can
 // populate the per-event token-accounting block (which carries the
@@ -106,6 +135,12 @@ var modelPricing = map[string]modelPricingEntry{
 func LookupPricing(vendor, model string) (inputPer1K, outputPer1K float64, ok bool) {
 	if vendor == "" || model == "" {
 		return 0, 0, false
+	}
+	configPricingMu.RLock()
+	cp, found := configPricing[vendor+":"+model]
+	configPricingMu.RUnlock()
+	if found {
+		return cp.InputCostPer1K, cp.OutputCostPer1K, true
 	}
 	p, ok := modelPricing[vendor+":"+model]
 	if !ok {

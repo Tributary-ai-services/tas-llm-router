@@ -16,9 +16,17 @@ import (
 // chat-capable ones, and enriches each with pricing/capability data from the
 // provider's static config.
 type OpenAIAdapter struct {
-	lister OpenAIModelLister
-	static map[string]types.ModelInfo // model id -> static pricing/caps
-	logger *logrus.Logger
+	// name is the provider key the registry files models under; "openai"
+	// unless built WithName for a named OpenAI-compatible vendor.
+	name string
+	// anyModel drops the gpt-/o-series prefix filter, which only describes
+	// OpenAI's own catalogue: a compatible vendor's GET /models lists ids like
+	// "mistral-large-latest" or "meta-llama/Llama-3-70b" that it would discard
+	// wholesale. The non-chat denylist still applies.
+	anyModel bool
+	lister   OpenAIModelLister
+	static   map[string]types.ModelInfo // model id -> static pricing/caps
+	logger   *logrus.Logger
 }
 
 var _ ProviderAdapter = (*OpenAIAdapter)(nil)
@@ -39,22 +47,40 @@ func NewOpenAIAdapter(lister OpenAIModelLister, staticModels []types.ModelInfo, 
 			idx[m.ProviderModelID] = m
 		}
 	}
-	return &OpenAIAdapter{lister: lister, static: idx, logger: logger}
+	return &OpenAIAdapter{name: "openai", lister: lister, static: idx, logger: logger}
 }
 
-func (a *OpenAIAdapter) GetProviderName() string { return "openai" }
+// WithName re-keys the adapter for a named OpenAI-compatible provider (Plan
+// #23 R3). firstParty keeps OpenAI's own chat-model prefix filter; a
+// compatible vendor's ids are kept unless they hit the non-chat denylist.
+func (a *OpenAIAdapter) WithName(name string, firstParty bool) *OpenAIAdapter {
+	if name != "" {
+		a.name = name
+	}
+	a.anyModel = !firstParty
+	return a
+}
+
+func (a *OpenAIAdapter) GetProviderName() string { return a.name }
+
+func (a *OpenAIAdapter) chatCapable(id string) bool {
+	if a.anyModel {
+		return !isNonChatModel(id)
+	}
+	return isChatCapableOpenAI(id)
+}
 
 // DiscoverModels lists the account's models and returns the chat-capable ones,
 // enriched from static config and stamped active/now.
 func (a *OpenAIAdapter) DiscoverModels(ctx context.Context) ([]types.ModelInfo, error) {
 	ids, err := a.lister.ListModelIDs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("openai discover: %w", err)
+		return nil, fmt.Errorf("%s discover: %w", a.name, err)
 	}
 	now := time.Now().UTC()
 	out := make([]types.ModelInfo, 0, len(ids))
 	for _, id := range ids {
-		if !isChatCapableOpenAI(id) {
+		if !a.chatCapable(id) {
 			continue
 		}
 		m, ok := a.static[id]
@@ -71,11 +97,26 @@ func (a *OpenAIAdapter) DiscoverModels(ctx context.Context) ([]types.ModelInfo, 
 	return out, nil
 }
 
+// isNonChatModel reports ids that are clearly not chat models (embeddings,
+// speech, images, moderation, legacy completions).
+func isNonChatModel(id string) bool {
+	id = strings.ToLower(id)
+	for _, bad := range []string{
+		"embed", "whisper", "rerank", "tts", "audio", "realtime", "transcribe",
+		"moderation", "dall-e", "image", "babbage", "davinci", "search", "similarity", "edit",
+	} {
+		if strings.Contains(id, bad) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateModel reports whether the model id appears in the ListModels output.
 func (a *OpenAIAdapter) ValidateModel(ctx context.Context, model string) (bool, error) {
 	ids, err := a.lister.ListModelIDs(ctx)
 	if err != nil {
-		return false, fmt.Errorf("openai validate: %w", err)
+		return false, fmt.Errorf("%s validate: %w", a.name, err)
 	}
 	return slices.Contains(ids, model), nil
 }
@@ -88,11 +129,11 @@ func (a *OpenAIAdapter) ResolveAlias(ctx context.Context, alias string) (string,
 	}
 	ids, err := a.lister.ListModelIDs(ctx)
 	if err != nil {
-		return alias, fmt.Errorf("openai resolve alias: %w", err)
+		return alias, fmt.Errorf("%s resolve alias: %w", a.name, err)
 	}
 	chat := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if isChatCapableOpenAI(id) {
+		if a.chatCapable(id) {
 			chat = append(chat, id)
 		}
 	}
@@ -106,15 +147,10 @@ func (a *OpenAIAdapter) ResolveAlias(ctx context.Context, alias string) (string,
 // non-chat ones the ListModels API also returns (embeddings, audio, image,
 // moderation, etc.), which would otherwise pollute the registry.
 func isChatCapableOpenAI(id string) bool {
-	id = strings.ToLower(id)
-	for _, bad := range []string{
-		"embedding", "whisper", "tts", "audio", "realtime", "transcribe",
-		"moderation", "dall-e", "image", "babbage", "davinci", "search", "similarity", "edit",
-	} {
-		if strings.Contains(id, bad) {
-			return false
-		}
+	if isNonChatModel(id) {
+		return false
 	}
+	id = strings.ToLower(id)
 	return strings.HasPrefix(id, "gpt-") ||
 		strings.HasPrefix(id, "chatgpt-") ||
 		strings.HasPrefix(id, "o1") ||

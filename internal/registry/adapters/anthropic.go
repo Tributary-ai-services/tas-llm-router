@@ -14,6 +14,7 @@ import (
 // Anthropic has no list-models API. Each known model is tested with a minimal
 // request and stamped active/unavailable accordingly.
 type AnthropicAdapter struct {
+	name   string // provider key; "anthropic" unless built WithName
 	prober AnthropicModelProber
 	known  []types.ModelInfo // curated list with pricing/caps
 	logger *logrus.Logger
@@ -27,10 +28,18 @@ func NewAnthropicAdapter(prober AnthropicModelProber, knownModels []types.ModelI
 	if logger == nil {
 		logger = logrus.New()
 	}
-	return &AnthropicAdapter{prober: prober, known: knownModels, logger: logger}
+	return &AnthropicAdapter{name: "anthropic", prober: prober, known: knownModels, logger: logger}
 }
 
-func (a *AnthropicAdapter) GetProviderName() string { return "anthropic" }
+// WithName re-keys the adapter for a named Anthropic-compatible provider.
+func (a *AnthropicAdapter) WithName(name string) *AnthropicAdapter {
+	if name != "" {
+		a.name = name
+	}
+	return a
+}
+
+func (a *AnthropicAdapter) GetProviderName() string { return a.name }
 
 // DiscoverModels probes every known model and returns them stamped with status.
 // A transient probe error does NOT downgrade a model — it is carried through

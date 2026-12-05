@@ -228,3 +228,49 @@ func keys(m map[string]types.ModelInfo) []string {
 	}
 	return out
 }
+
+// Plan #23 R3: an OpenAI-COMPATIBLE vendor is discovered through its own
+// GET /models under its own name, and its ids are not held to OpenAI's
+// gpt-/o-series prefix filter (which would discard every one of them).
+func TestOpenAIAdapter_NamedCompatibleVendor(t *testing.T) {
+	l := &stubLister{ids: []string{"mistral-large-latest", "meta-llama/Llama-3-70b", "mistral-embed", "gpt-4o"}}
+	a := NewOpenAIAdapter(l, []types.ModelInfo{{Name: "mistral-large-latest", InputCostPer1K: 0.002}}, quiet()).
+		WithName("mistral", false)
+	if a.GetProviderName() != "mistral" {
+		t.Fatalf("name = %q", a.GetProviderName())
+	}
+	got, err := a.DiscoverModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]types.ModelInfo{}
+	for _, m := range got {
+		ids[m.Name] = m
+	}
+	if _, ok := ids["meta-llama/Llama-3-70b"]; !ok {
+		t.Errorf("compatible vendor's chat model dropped: %v", got)
+	}
+	if _, ok := ids["mistral-embed"]; ok {
+		t.Error("embedding model kept by a chat registry")
+	}
+	if ids["mistral-large-latest"].InputCostPer1K != 0.002 {
+		t.Error("static enrichment lost")
+	}
+
+	// First-party keeps the original filter.
+	fp := NewOpenAIAdapter(&stubLister{ids: []string{"mistral-large-latest", "gpt-4o"}}, nil, quiet()).WithName("openai", true)
+	got, _ = fp.DiscoverModels(context.Background())
+	if len(got) != 1 || got[0].Name != "gpt-4o" {
+		t.Errorf("first-party filter changed: %v", got)
+	}
+}
+
+func TestAnthropicAdapter_WithName(t *testing.T) {
+	a := NewAnthropicAdapter(&stubProber{}, nil, quiet()).WithName("kimi")
+	if a.GetProviderName() != "kimi" {
+		t.Errorf("name = %q", a.GetProviderName())
+	}
+	if NewAnthropicAdapter(&stubProber{}, nil, quiet()).GetProviderName() != "anthropic" {
+		t.Error("default name changed")
+	}
+}

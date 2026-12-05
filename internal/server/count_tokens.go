@@ -10,17 +10,41 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/providers"
 )
 
-// tokenCounter returns the first configured provider that implements exact
-// token counting (Anthropic), or nil when none do.
-func (s *Server) tokenCounter() providers.TokenCounter {
+// tokenCounter returns the provider that should count tokens for model: one
+// that implements exact counting AND declares the count_tokens feature
+// (Plan #23 R2 -- an Anthropic-compatible vendor that merely speaks the
+// Messages protocol usually has no count endpoint, and must not be sent one).
+// A provider that serves the model is preferred; otherwise the first capable
+// provider in registration order, which is the pre-named-provider behaviour.
+func (s *Server) tokenCounter(model string) providers.TokenCounter {
+	var first providers.TokenCounter
 	for _, name := range s.router.ListProviders() {
-		if p, ok := s.router.GetProvider(name); ok {
-			if tc, ok := p.(providers.TokenCounter); ok {
-				return tc
-			}
+		p, ok := s.router.GetProvider(name)
+		if !ok {
+			continue
+		}
+		tc, ok := p.(providers.TokenCounter)
+		if !ok || !providers.FeaturesOf(p).CountTokens {
+			continue
+		}
+		if model != "" && servesModel(p, model) {
+			return tc
+		}
+		if first == nil {
+			first = tc
 		}
 	}
-	return nil
+	return first
+}
+
+// servesModel reports whether p declares model (by name or provider id).
+func servesModel(p providers.LLMProvider, model string) bool {
+	for _, m := range p.GetCapabilities().SupportedModels {
+		if m.Name == model || m.ProviderModelID == model {
+			return true
+		}
+	}
+	return false
 }
 
 // handleCountTokens serves the native Anthropic POST /v1/messages/count_tokens.
@@ -40,7 +64,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tc := s.tokenCounter()
+	tc := s.tokenCounter(chatReq.Model)
 	if tc == nil {
 		s.writeAnthropicError(w, http.StatusNotImplemented, "api_error", "no configured provider supports token counting")
 		return

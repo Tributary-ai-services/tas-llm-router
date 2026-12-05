@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 )
@@ -61,3 +62,9 @@ type TokenCounter interface {
 	LLMProvider
 	CountTokens(ctx context.Context, req *types.ChatRequest) (int, error)
 }
+
+// ErrUnpriced is returned by EstimateCost for a model whose entry declares no
+// price. An unknown price is not a price of zero: cost-optimized routing skips
+// the candidate rather than treating it as free, and accounting records the
+// call as unpriced rather than as $0.
+var ErrUnpriced = errors.New("model has no configured price")
