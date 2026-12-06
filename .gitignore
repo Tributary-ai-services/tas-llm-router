@@ -36,3 +36,4 @@ go.work.sum
 
 # semcache-calibrate build artifact (source: cmd/semcache-calibrate)
 /semcache-calibrate
+__pycache__/
