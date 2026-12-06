@@ -433,6 +433,12 @@ func LoadConfig(configPath string) (*Config, error) {
 		}
 	}
 
+	// Named providers from a separate file (Plan #23 R6). Before loadFromEnv,
+	// so PROVIDER_REQUEST_TIMEOUT reaches these entries too.
+	if err := config.loadProvidersFile(os.Getenv(ProvidersFileEnv)); err != nil {
+		return nil, err
+	}
+
 	// Override with environment variables
 	config.loadFromEnv()
 

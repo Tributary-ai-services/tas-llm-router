@@ -448,6 +448,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  LLM_ROUTER_LOG_LEVEL   Log level (debug,info,warn,error,fatal)\n")
 	fmt.Fprintf(os.Stderr, "  LLM_ROUTER_LOG_FORMAT  Log format (json,text)\n")
 	fmt.Fprintf(os.Stderr, "  LLM_ROUTER_DEFAULT_STRATEGY  Default routing strategy\n")
+	fmt.Fprintf(os.Stderr, "  PROVIDERS_FILE         YAML file of extra named providers (list: [...]), read at startup\n")
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
 	fmt.Fprintf(os.Stderr, "  %s --config configs/config.yaml\n", os.Args[0])
 	fmt.Fprintf(os.Stderr, "  OPENAI_API_KEY=sk-xxx ANTHROPIC_API_KEY=sk-ant-xxx %s\n", os.Args[0])

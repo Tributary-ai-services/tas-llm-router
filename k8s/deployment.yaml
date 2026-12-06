@@ -156,6 +156,13 @@ spec:
         # compiled 120s and could not be moved without a rebuild.
         - name: PROVIDER_REQUEST_TIMEOUT
           value: "900s"
+        # Named providers added by configuration (Plan #23 R6), from the
+        # llm-router-providers ConfigMap mounted below. Read once at boot:
+        # after editing the ConfigMap, `kubectl rollout restart` this
+        # Deployment. A set-but-missing file fails startup, so the ConfigMap
+        # must exist (`apply -k` creates it; it is in kustomization.yaml).
+        - name: PROVIDERS_FILE
+          value: /app/providers/providers.yaml
 
         resources:
           requests:
@@ -201,6 +208,10 @@ spec:
         - name: aiqg-tokens
           mountPath: /app/secrets/aiqg
           readOnly: true
+        # Named-provider list (Plan #23 R6); see PROVIDERS_FILE above.
+        - name: providers
+          mountPath: /app/providers
+          readOnly: true
 
       volumes:
       - name: tmp
@@ -214,6 +225,10 @@ spec:
           # Optional so the Deployment still starts when the Secret
           # hasn't been applied yet — the AIQG middleware just runs in
           # the no-resolver permissive path until it lands.
+          optional: true
+      - name: providers
+        configMap:
+          name: llm-router-providers
           optional: true
 
       affinity:

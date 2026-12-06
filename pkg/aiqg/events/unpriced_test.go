@@ -39,3 +39,34 @@ func TestBuild_UnpricedFlag(t *testing.T) {
 		t.Errorf("a priced event must not carry the key at all: %s", b)
 	}
 }
+
+// Plan #23 R6: a self-hosted vendor declared at 0/0 (the in-cluster Ollama is
+// the first) is PRICED at $0, which is a different fact from unpriced: the
+// event carries total_cost_usd 0, a pricing version, no unpriced key, and the
+// CLEAR cost score is the free-call maximum rather than absent.
+func TestBuild_DeclaredZeroPriceIsPricedNotUnpriced(t *testing.T) {
+	clear.ResetConfigPricing()
+	t.Cleanup(clear.ResetConfigPricing)
+	clear.RegisterPricing("ollama", "qwen2.5:0.5b", 0, 0)
+
+	ev := buildWithApplicability(t, RoutingView{
+		Vendor: "ollama", Model: "qwen2.5:0.5b", UsageSet: true, PromptTokens: 1200, CompletionTokens: 300,
+	})
+	ta := ev.Data.TokenAccounting
+	if ta == nil {
+		t.Fatal("no token accounting")
+	}
+	if ta.Unpriced || ta.TotalCostUSD != 0 || ta.InputCostUSD != 0 || ta.OutputCostUSD != 0 {
+		t.Errorf("declared 0/0 must be priced at $0: %+v", ta)
+	}
+	if ta.ModelPricingVersion == "" {
+		t.Errorf("a priced event carries the pricing version: %+v", ta)
+	}
+	b, _ := json.Marshal(ta)
+	if strings.Contains(string(b), "unpriced") || !strings.Contains(string(b), `"total_cost_usd":0`) {
+		t.Errorf("wire form: %s", b)
+	}
+	if ev.Data.CLEAR == nil || ev.Data.CLEAR.Cost == nil || float64(*ev.Data.CLEAR.Cost) != 100 {
+		t.Errorf("cost score = %+v, want 100 for a free call", ev.Data.CLEAR)
+	}
+}
