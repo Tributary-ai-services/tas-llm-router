@@ -1,0 +1,48 @@
+# Named providers added by configuration (Plan #23 R6).
+#
+# Adding a vendor that speaks an OpenAI- or Anthropic-compatible API is an
+# entry in `list` below and nothing else: no image build, no code change.
+# Both gateway Deployments (llm-router, llm-router-aiqg) mount this ConfigMap
+# read-only at /app/providers/ and point PROVIDERS_FILE at providers.yaml.
+#
+# The router reads the file ONCE, AT BOOT. Editing the ConfigMap changes
+# nothing in a running pod; after any change, restart both gateways:
+#
+#   kubectl -n tas-llm-router rollout restart deploy/llm-router deploy/llm-router-aiqg
+#
+# A bad entry (unknown kind, duplicate name, missing key, half-declared price)
+# fails startup with an error naming the file and the list index, so a broken
+# edit stops the new ReplicaSet rather than silently dropping a vendor; the old
+# pods keep serving until it is fixed.
+#
+# The names `openai` and `anthropic` are reserved for the built-in providers.
+# Schema: ProviderEntry in internal/config/providers.go. Only `list` is allowed
+# at the top level; this is not a general config overlay.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-router-providers
+  namespace: tas-llm-router
+  labels:
+    app: llm-router
+data:
+  providers.yaml: |
+    list: []
+    # Example (an in-cluster, OpenAI-compatible, self-hosted vendor):
+    #
+    # list:
+    #   - name: ollama                # identity: metrics, billing, events, BYOK
+    #     kind: openai                # wire protocol: openai | anthropic
+    #     display_name: Ollama
+    #     base_url: http://ollama.tas-shared.svc.cluster.local:11434/v1
+    #     api_key: ollama             # Ollama ignores the key; one is required
+    #     models:
+    #       - name: "qwen2.5:0.5b"
+    #     pricing:                    # USD per 1K tokens
+    #       # Self-hosted: no per-token charge, so declared 0/0. That is
+    #       # "free", not "unpriced" -- omit pricing for a model whose price
+    #       # is unknown and it is reported as unpriced instead.
+    #       "qwen2.5:0.5b": {input_per_1k: 0, output_per_1k: 0}
+    #
+    # A real key belongs in llm-router-secret, referenced by name:
+    #     api_key_env: MISTRAL_API_KEY
