@@ -184,9 +184,13 @@ func TestProvidersFile_Rejects(t *testing.T) {
 	}
 }
 
-// The shipped ConfigMap must load as-is (empty list), and its commented
-// example must load once uncommented, so the documentation cannot rot into a
-// startup error.
+// The shipped ConfigMap must load as-is, and its commented example must load
+// once uncommented, so the documentation cannot rot into a startup error.
+//
+// Since #294 the shipped list is not empty: Ollama is live, declared free. The
+// assertion used to read "added no providers", which #294 broke on main; it now
+// pins what the manifest actually ships, so a change to the live list has to
+// change this test with it.
 func TestProvidersFile_K8sManifest(t *testing.T) {
 	raw, err := os.ReadFile("../../k8s/configmap-providers.yaml")
 	if err != nil {
@@ -209,8 +213,12 @@ func TestProvidersFile_K8sManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shipped manifest: %v", err)
 	}
-	if len(cfg.Providers.List) != 1 {
-		t.Errorf("shipped manifest added providers: %+v", cfg.Providers.List)
+	shipped, _ := cfg.ResolvedProviders()
+	if got, want := names(shipped), []string{"mistral", "ollama"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("shipped manifest providers = %v, want %v (mistral from the main config, ollama from the manifest)", got, want)
+	}
+	if p := shipped[1].Priced["qwen2.5:0.5b"]; p != [2]float64{0, 0} || shipped[1].Models[0].Unpriced {
+		t.Errorf("shipped ollama pricing = %v, unpriced = %v; want declared free (0/0, priced)", p, shipped[1].Models[0].Unpriced)
 	}
 
 	// Uncomment the example block: from the "# list:" line to the first
