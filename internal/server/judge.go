@@ -13,6 +13,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/tributary-ai/llm-router-waf/internal/instrumentation"
 	"github.com/tributary-ai/llm-router-waf/internal/middleware"
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
@@ -263,11 +264,16 @@ func (jr *judgeRunner) judgeCompleted(ctx context.Context, w http.ResponseWriter
 	if expID != "" && variant == "control" && jr.experiments != nil {
 		msgs := append([]types.Message(nil), req.Messages...) // snapshot for the goroutine
 		baseModel := req.Model
+		// Read now, on the request's goroutine: the collector belongs to the
+		// request, and by the time the shadow goroutine runs the request may
+		// have finished and its later stamps (egress) would skew the number.
+		controlLatency := controlLatencyMs(instrumentation.FromContext(ctx), time.Now())
 		// Carry control's own cap and usage: the cap so the variant is judged
 		// under the same limit (#182), the usage so the recorded comparison is
-		// a paired cost sample rather than a preference with no price (#183).
+		// a paired cost sample rather than a preference with no price (#183),
+		// and its latency so shadow can report speed as a pair too.
 		go jr.shadowEval(attr, promptText, responseText, msgs, baseModel,
-			cloneIntPtr(req.MaxTokens), usage)
+			cloneIntPtr(req.MaxTokens), controlArm{Usage: usage, LatencyMs: controlLatency})
 	}
 }
 
@@ -286,12 +292,71 @@ type replayResult struct {
 	Usage        *types.Usage
 	FinishReason string
 	Truncated    bool // the provider stopped at the cap — the comparison is suspect
+	// LatencyMs is the wall-clock time of the variant's provider call, from
+	// just before ChatCompletion to its return. 0 = not measured (the call
+	// never ran). Routing and key resolution are excluded on purpose: they are
+	// the gateway's work, not the candidate model's, and control's figure
+	// (controlLatencyMs) starts at the same point — the forward to the vendor.
+	LatencyMs int64
+}
+
+// controlArm is what the shadow comparison knows about the answer the user
+// actually got: its usage (#183) and how long the vendor took to give it.
+type controlArm struct {
+	Usage *types.Usage
+	// LatencyMs: 0 = not measured (no timing collector on the request, or
+	// the forward was never stamped).
+	LatencyMs int64
+}
+
+// controlLatencyMs is how long the control arm's vendor call took, measured
+// to be comparable with a replay's LatencyMs: from the moment the gateway
+// forwarded the request to the vendor (StampForwarded, set by the provider)
+// to the last stream chunk when the response was streamed, or to now — the
+// judge hook runs as soon as a non-streamed response is back — when it was
+// not. Read from the request's own timing collector, so it costs nothing.
+//
+// What it includes that the replay does not: retries and cross-provider
+// fallback, because the forward is stamped once on the first attempt. That is
+// the latency the user actually waited, and it is why the figure is labelled
+// control's rather than "the model's". Outbound scanning of a non-streamed
+// response also sits inside it (a few milliseconds). A nil collector or an
+// unstamped forward returns 0, which the recorder omits: absent, not zero.
+func controlLatencyMs(c *instrumentation.TimingCollector, now time.Time) int64 {
+	if c == nil {
+		return 0
+	}
+	s := c.Snapshot()
+	if s.RequestForwardedAt == nil {
+		return 0
+	}
+	end := now
+	if s.LastChunkAt != nil {
+		end = *s.LastChunkAt
+	}
+	d := end.Sub(*s.RequestForwardedAt).Milliseconds()
+	if d <= 0 {
+		return 0
+	}
+	return d
+}
+
+// timedCall runs fn and reports how long it took in milliseconds, at least 1
+// so a measured call is never mistaken for an unmeasured (0) one.
+func timedCall[T any](fn func() (T, error)) (T, int64, error) {
+	start := time.Now()
+	v, err := fn()
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return v, ms, err
 }
 
 // shadowEval replays the control prompt through each non-control variant and
 // pairwise-judges control vs variant, recording a per-variant preference and
 // the measured cost of both arms. Best-effort; off the hot path.
-func (jr *judgeRunner) shadowEval(attr *evalAttribution, prompt, controlResp string, msgs []types.Message, baseModel string, controlMaxTokens *int, controlUsage *types.Usage) {
+func (jr *judgeRunner) shadowEval(attr *evalAttribution, prompt, controlResp string, msgs []types.Message, baseModel string, controlMaxTokens *int, control controlArm) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	eventID, tenantID, expID, workflow := attr.ParentEventID, attr.TenantID, attr.ExperimentID, attr.Workflow
@@ -359,7 +424,7 @@ func (jr *judgeRunner) shadowEval(attr *evalAttribution, prompt, controlResp str
 			metrics.ShadowReplaysTotal.WithLabelValues(metrics.ShadowJudgeAbstain).Inc()
 			continue
 		}
-		if err := jr.recorder.recordPairwise(ctx, tenantID, eventID, expID, v.Key, workflow, pw, rr, controlUsage); err != nil {
+		if err := jr.recorder.recordPairwise(ctx, tenantID, eventID, expID, v.Key, workflow, pw, rr, control); err != nil {
 			metrics.ShadowReplaysTotal.WithLabelValues(metrics.ShadowRecordFailed).Inc()
 			jr.log.WithError(err).Debug("aiqg shadow-eval: record failed")
 			continue
@@ -444,7 +509,9 @@ func (jr *judgeRunner) replay(ctx context.Context, msgs []types.Message, baseMod
 		return replayResult{}, errEvalSkippedBYOK
 	}
 	ctx = dec.ctx
-	resp, err := provider.ChatCompletion(ctx, req)
+	resp, latencyMs, err := timedCall(func() (*types.ChatResponse, error) {
+		return provider.ChatCompletion(ctx, req)
+	})
 	if err != nil {
 		return replayResult{}, err
 	}
@@ -454,6 +521,7 @@ func (jr *judgeRunner) replay(ctx context.Context, msgs []types.Message, baseMod
 		Model:        effectiveModel(meta, req.Model),
 		Usage:        resp.Usage,
 		FinishReason: finishReasonOf(resp),
+		LatencyMs:    latencyMs,
 	}
 	out.Truncated = out.FinishReason == "length"
 	return out, nil
@@ -638,7 +706,13 @@ func (jr *judgeRecorder) record(ctx context.Context, tenantID, eventID, experime
 //
 // `variant_truncated` travels with it so a comparison distorted by a token cap
 // can be excluded downstream rather than quietly averaged in.
-func (jr *judgeRecorder) recordPairwise(ctx context.Context, tenantID, eventID, experimentID, variant, workflow string, pw judge.PairwiseResult, rr replayResult, controlUsage *types.Usage) error {
+//
+// `variant_latency_ms` and `control_latency_ms` (model-selection-lab.md BE-4)
+// let the Lab show shadow speed as a pair. Each is omitted when not measured,
+// never sent as 0, and a row from before they existed simply lacks them, which
+// dashboard-be reads as "no latency" rather than as an instant answer.
+func (jr *judgeRecorder) recordPairwise(ctx context.Context, tenantID, eventID, experimentID, variant, workflow string, pw judge.PairwiseResult, rr replayResult, control controlArm) error {
+	controlUsage := control.Usage
 	shadow := map[string]any{
 		"variant_model":         rr.Model,
 		"variant_finish_reason": rr.FinishReason,
@@ -653,6 +727,12 @@ func (jr *judgeRecorder) recordPairwise(ctx context.Context, tenantID, eventID, 
 		if rr.Usage.CacheCreationTokens > 0 {
 			shadow["variant_cache_creation_tokens"] = rr.Usage.CacheCreationTokens
 		}
+	}
+	if rr.LatencyMs > 0 {
+		shadow["variant_latency_ms"] = rr.LatencyMs
+	}
+	if control.LatencyMs > 0 {
+		shadow["control_latency_ms"] = control.LatencyMs
 	}
 	if controlUsage != nil {
 		shadow["control_input_tokens"] = controlUsage.PromptTokens
