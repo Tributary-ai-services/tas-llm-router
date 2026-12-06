@@ -27,7 +27,21 @@ metadata:
     app: llm-router
 data:
   providers.yaml: |
-    list: []
+    # Live since 2026-12-06 (Plan #23 R6 proof): added by this ConfigMap and a
+    # rollout restart alone, no code change. Keep this file in step with the
+    # cluster: `kubectl apply -k` from main overwrites the live ConfigMap.
+    list:
+      - name: ollama
+        kind: openai
+        display_name: Ollama
+        base_url: http://ollama.tas-shared.svc.cluster.local:11434/v1
+        api_key: ollama               # Ollama ignores it; a key is required by the loader
+        models:
+          - name: "qwen2.5:0.5b"
+        pricing:
+          # Self-hosted: no per-token charge. Declared 0/0 = free (priced at $0),
+          # which is different from omitting pricing (= unpriced).
+          "qwen2.5:0.5b": {input_per_1k: 0, output_per_1k: 0}
     # Example (an in-cluster, OpenAI-compatible, self-hosted vendor):
     #
     # list:
