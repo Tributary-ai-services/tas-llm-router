@@ -70,7 +70,7 @@ func TestRecordPairwiseCarriesBothArmsEconomics(t *testing.T) {
 	control := &types.Usage{PromptTokens: 1200, CompletionTokens: 410}
 	pw := judge.PairwiseResult{VariantPreference: 1, Winner: "variant", RubricVersion: "v1"}
 
-	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "code_generation", pw, rr, control); err != nil {
+	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "code_generation", pw, rr, controlArm{Usage: control}); err != nil {
 		t.Fatalf("recordPairwise: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestRecordPairwiseOmitsTokensWhenUsageAbsent(t *testing.T) {
 	rr := replayResult{Text: "answer", Model: "gpt-4o-mini", FinishReason: "stop"} // Usage nil
 	pw := judge.PairwiseResult{VariantPreference: 0.5, Winner: "tie", RubricVersion: "v1"}
 
-	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "rag", pw, rr, nil); err != nil {
+	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "rag", pw, rr, controlArm{}); err != nil {
 		t.Fatalf("recordPairwise: %v", err)
 	}
 
@@ -135,7 +135,7 @@ func TestRecordPairwiseMarksTruncatedComparisons(t *testing.T) {
 	}
 	pw := judge.PairwiseResult{VariantPreference: 0, Winner: "control", RubricVersion: "v1"}
 
-	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "code_generation", pw, rr, nil); err != nil {
+	if err := rec.recordPairwise(context.Background(), "t1", "evt1", "exp1", "cheap", "code_generation", pw, rr, controlArm{}); err != nil {
 		t.Fatalf("recordPairwise: %v", err)
 	}
 
