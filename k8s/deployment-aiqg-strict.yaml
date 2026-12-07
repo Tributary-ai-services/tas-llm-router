@@ -109,11 +109,12 @@ spec:
         - name: AIQG_STRICT
           value: "true"
         # AIQG-134 rollout step 2 (2026-12-07): route-rule fallback.chain +
-        # limits applied for the demo tenant only, on this gateway only.
+        # limits applied for EV Motors (d3ea7d6d) only, on this gateway only;
+        # switched from the demo tenant a689c0b2 on 2026-12-07 at John's request.
         # Widen to 65ea3247 after a week clean, then the global
         # AIQG_ROUTE_RULE_EXECUTION_ENABLED. Remove to switch off.
         - name: AIQG_ROUTE_RULE_EXECUTION_TENANTS
-          value: "a689c0b2-02ca-46d1-9916-f9a30c00222a"
+          value: "d3ea7d6d-e72d-4457-93f6-a3c401728434"
         # Shared token store with the internal Deployment.
         - name: AIQG_TOKENS_FILE
           value: /app/secrets/aiqg/aiqg-tokens.yaml
