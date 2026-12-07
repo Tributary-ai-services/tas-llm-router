@@ -131,6 +131,14 @@ func (r *Router) ApplyOutputCap(ctx context.Context, provider, model string, req
 	if req.MaxTokens != nil {
 		requested = *req.MaxTokens
 	}
+	// A caller who set no max_tokens, on a route with no output cap, keeps the
+	// vendor's own default. Filling it in with the model's ADVERTISED maximum
+	// would not bound anything — it would raise the effective ceiling on every
+	// such request (AIQG-134: this ran on no traffic until then, so the
+	// difference had never been observed).
+	if requested <= 0 && l.MaxOutputTokens <= 0 {
+		return 0, false
+	}
 	eff := l.EffectiveOutputTokens(advertisedOut, requested)
 	if eff <= 0 || eff == requested {
 		return requested, false

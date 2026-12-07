@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -155,6 +156,14 @@ func (e *LogEmitter) Emit(_ context.Context, req RequestEnvelope, resp ResponseE
 		respFields["affinity_held"] = resp.Data.AffinityHeld
 		respFields["affinity_epoch"] = resp.Data.AffinityEpoch
 		respFields["affinity_reason"] = resp.Data.AffinityReason
+	}
+	// Cross-provider failover (Plan #23 R5, AIQG-134) — promote so a vendor
+	// switch is filterable off the response stream (e.g. | json |
+	// routed_vendor != ""). Present only when a provider other than the routed
+	// one served; vendor/model above already name the one that did.
+	if resp.Data.RoutedVendor != "" {
+		respFields["routed_vendor"] = resp.Data.RoutedVendor
+		respFields["fallback_from"] = strings.Join(resp.Data.FallbackFrom, ",")
 	}
 	// Experiment attribution (Phase D) — promote so dashboards/Loki can slice
 	// per-variant directly; empty (omitted) for traffic no experiment claimed.

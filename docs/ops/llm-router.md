@@ -297,7 +297,13 @@ it scans the prompt and records the decision.
 
 It then calls the provider over the public internet. On a failure it retries
 according to its retry policy and walks the fallback chain to the next provider
-if one is configured. If every attempt fails, the caller receives an error —
+if one is configured. A route rule's chain and its context/output limits apply
+only where the route-rule execution switch is on —
+`AIQG_ROUTE_RULE_EXECUTION_ENABLED=true` for every tenant, or
+`AIQG_ROUTE_RULE_EXECUTION_TENANTS=<id>,<id>` — and it is off by default
+(AIQG-134); otherwise only the caller's `fallback_config` fails over. The switch
+is logged at startup as `AIQG route-rule execution (fallback.chain + limits)
+configured`. If every attempt fails, the caller receives an error —
 the router does not return a partial or synthetic answer.
 
 Throughout, it writes telemetry to `kafka-shared.tas-shared:9092`, uses
@@ -1196,9 +1202,9 @@ image that uses streaming, it runs low. They now do, from the final usage frame 
 the stream (`internal/server/server.go:1913`), including a stream that failed
 part-way, since those tokens were generated and billed. A stream that dies
 mid-response now ends with an explicit error event rather than looking like a
-clean, short answer, and a request for streaming that falls back to a single JSON
-body carries the response header `X-TAS-Stream-Fallback: true`
-(`internal/server/server.go:1929`).
+clean, short answer. (The `X-TAS-Stream-Fallback` header this paragraph used to
+describe was set only on a handler no route called, and was removed with it in
+AIQG-134.)
 
 **A step in the cost panels from `3b8526e` is a price change, not a traffic
 change.** `llm_router_cost_total` reads its prices from the router's own price

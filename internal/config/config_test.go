@@ -635,3 +635,21 @@ func TestLoadConfig_ToolCallEvents(t *testing.T) {
 		t.Fatalf("server ToolCallEvents = %+v", got)
 	}
 }
+
+// AIQG-134 rollout guard: off by default, and both forms reach the server.
+func TestConfig_RouteRuleExecutionEnv(t *testing.T) {
+	cfg := &Config{}
+	cfg.setDefaults()
+	cfg.AIQG.Enabled = true
+	if got := cfg.ToAIQGServerConfig().RouteRuleExecution; got.Enabled || len(got.Tenants) != 0 {
+		t.Fatalf("route-rule execution must default off, got %+v", got)
+	}
+
+	t.Setenv("AIQG_ROUTE_RULE_EXECUTION_ENABLED", "true")
+	t.Setenv("AIQG_ROUTE_RULE_EXECUTION_TENANTS", " t-1, ,t-2 ")
+	cfg.loadFromEnv()
+	got := cfg.ToAIQGServerConfig().RouteRuleExecution
+	if !got.Enabled || len(got.Tenants) != 2 || got.Tenants[0] != "t-1" || got.Tenants[1] != "t-2" {
+		t.Fatalf("env did not reach the server config: %+v", got)
+	}
+}

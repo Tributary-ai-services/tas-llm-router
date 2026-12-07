@@ -133,6 +133,15 @@ type AIQGConfig struct {
 	// is warm (routing-decision.md §5.5).
 	Affinity AIQGAffinityConfig `yaml:"affinity"`
 
+	// RouteRuleExecution gates applying a matched route rule's fallback.chain
+	// and limits to live traffic (AIQG-134). Off by default: enabling it also
+	// starts checking EVERY request against its model's advertised context
+	// window and output ceiling, rule or no rule.
+	//
+	// Env: AIQG_ROUTE_RULE_EXECUTION_ENABLED (all tenants),
+	// AIQG_ROUTE_RULE_EXECUTION_TENANTS (comma-separated tenant ids).
+	RouteRuleExecution AIQGRouteRuleExecutionConfig `yaml:"route_rule_execution"`
+
 	// SemCache is the C4 semantic response cache (docs/AIQG-SEMANTIC-CACHING.md).
 	// Default off. Uses the dedicated redis-semcache (FT.*) + Ollama embeddings.
 	SemCache AIQGSemCacheConfig `yaml:"semantic_cache"`
@@ -218,6 +227,12 @@ type AIQGSemCacheConfig struct {
 	// 1.0 — at current traffic every data point is wanted. Env
 	// AIQG_SEMCACHE_JUDGE_SAMPLE_RATE.
 	JudgeSampleRate float64 `yaml:"judge_sample_rate"`
+}
+
+// AIQGRouteRuleExecutionConfig is the AIQG-134 rollout guard.
+type AIQGRouteRuleExecutionConfig struct {
+	Enabled bool     `yaml:"enabled"`
+	Tenants []string `yaml:"tenants"`
 }
 
 // AIQGAffinityConfig configures provider affinity.
@@ -1346,6 +1361,20 @@ func (c *Config) loadFromEnv() {
 	if v := os.Getenv("AIQG_RESPONSE_CACHE_IN_EXPERIMENTS"); v != "" {
 		c.AIQG.ResponseCache.InExperiments = v == "true" || v == "1"
 	}
+	// Route-rule execution (AIQG-134). Off by default for the same reason as
+	// affinity below: it changes which provider serves a request.
+	if v := os.Getenv("AIQG_ROUTE_RULE_EXECUTION_ENABLED"); v != "" {
+		c.AIQG.RouteRuleExecution.Enabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("AIQG_ROUTE_RULE_EXECUTION_TENANTS"); v != "" {
+		var ts []string
+		for _, t := range strings.Split(v, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				ts = append(ts, t)
+			}
+		}
+		c.AIQG.RouteRuleExecution.Tenants = ts
+	}
 	// Affinity. Off by default: it changes which provider serves a request, so
 	// it is opted into per environment rather than switched on by a deploy.
 	if v := os.Getenv("AIQG_AFFINITY_ENABLED"); v != "" {
@@ -1703,6 +1732,10 @@ func (c *Config) ToAIQGServerConfig() *server.AIQGServerConfig {
 			MaxBodyBytes:          c.AIQG.ResponseCache.MaxBodyBytes,
 			AllowNondeterministic: c.AIQG.ResponseCache.AllowNondeterministic,
 			InExperiments:         c.AIQG.ResponseCache.InExperiments,
+		},
+		RouteRuleExecution: server.AIQGRouteRuleExecutionConfig{
+			Enabled: c.AIQG.RouteRuleExecution.Enabled,
+			Tenants: append([]string(nil), c.AIQG.RouteRuleExecution.Tenants...),
 		},
 		Affinity: server.AIQGAffinityConfig{
 			Enabled:   c.AIQG.Affinity.Enabled,
