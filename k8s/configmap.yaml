@@ -85,6 +85,12 @@ data:
   # to host the customer-facing gateway.aiqg.tas.io endpoint.
   AIQG_ENABLED: "true"
   AIQG_STRICT: "false"
+  # AIQG-134: apply route-rule fallback.chain + limits/output caps for
+  # every tenant on both gateways. On for all 2026-12-07 at John's request
+  # (EV Motors had been the single-tenant rollout). Also turns on the
+  # advertised-window 400 and output-ceiling cap for every request.
+  # Set "false" to switch off; rollout restart both gateways after editing.
+  AIQG_ROUTE_RULE_EXECUTION_ENABLED: "true"
   AIQG_REGION: "us-east"
   # Deterministic `linked`-tier attribution (tool_call_id echo index,
   # docs/AIQG-AGENT-FLOW-ATTRIBUTION.md §A). Empty disables linkage.
