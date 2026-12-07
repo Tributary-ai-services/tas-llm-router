@@ -39,6 +39,11 @@ type OpenAIConfig struct {
 	// Features overrides the vendor extensions this provider may be sent; nil
 	// means the first-party OpenAI set (the pre-named-provider behaviour).
 	Features *providers.Features `yaml:"-"`
+	// Configured marks a provider added by configuration (a providers.list /
+	// PROVIDERS_FILE entry) rather than the built-in "openai". Its
+	// provider-level capability card is then built from its own entry, never
+	// from OpenAI's (AIQG-137).
+	Configured bool `yaml:"-"`
 }
 
 // NewOpenAIProvider creates a new OpenAI provider instance
@@ -129,6 +134,10 @@ func (p *OpenAIProvider) hasRestrictedParams(model string) bool {
 }
 
 func (p *OpenAIProvider) GetCapabilities() types.ProviderCapabilities {
+	if p.config.Configured {
+		return providers.ConfiguredCapabilities(p.GetProviderName(), p.config.DisplayName,
+			providers.KindOpenAI, p.config.Models, p.Features())
+	}
 	return types.ProviderCapabilities{
 		ProviderName:              p.GetProviderName(),
 		DisplayName:               p.config.DisplayName,

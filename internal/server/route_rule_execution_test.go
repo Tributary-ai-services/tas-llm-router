@@ -561,6 +561,8 @@ func TestEveryCompletionRouteAppliesTheRouteRuleChain(t *testing.T) {
 				Fallback: chainTo("backup", "big"),
 			})
 			ctx = middleware.WithResolvedTenantForTest(ctx, "tenant-1")
+			rt := middleware.NewRouting()
+			ctx = middleware.WithRouting(ctx, rt)
 			rec := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/v1/x", strings.NewReader(tc.body)).WithContext(ctx)
 			tc.handle(rig.s)(rec, r)
@@ -573,6 +575,17 @@ func TestEveryCompletionRouteAppliesTheRouteRuleChain(t *testing.T) {
 			}
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "from backup") {
 				t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+			}
+			// AIQG-139: every route records what was asked for and the hop.
+			snap := rt.Snapshot()
+			if snap.RequestedModel != "small" || snap.Model != "big" {
+				t.Errorf("route %s: requested_model=%q model=%q", tc.name, snap.RequestedModel, snap.Model)
+			}
+			if len(snap.FallbackHops) != 1 || snap.FallbackHops[0].Provider != "primary" || snap.FallbackHops[0].Model != "small" {
+				t.Errorf("route %s: fallback_hops=%+v", tc.name, snap.FallbackHops)
+			}
+			if len(snap.RoutingReason) == 0 {
+				t.Errorf("route %s: routing_reason not recorded", tc.name)
 			}
 		})
 	}

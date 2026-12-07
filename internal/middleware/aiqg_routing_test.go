@@ -342,3 +342,35 @@ func TestStampScanFindingsIsInertWhenEmpty(t *testing.T) {
 		t.Fatal("empty findings altered the sidecar")
 	}
 }
+
+// AIQG-139: what was asked for survives every restamp.
+func TestRouting_RequestedModelAndVendorSurviveFallback(t *testing.T) {
+	rt := NewRouting()
+	ctx := WithRouting(context.Background(), rt)
+	StampRequestedModel(ctx, "caller-model")
+	StampModel(ctx, "experiment-model") // an experiment override swapped it
+	StampVendor(ctx, "openai")
+	StampFallbackServed(ctx, "openai", "gpt-4o-mini", []string{"openai"}, "", "")
+	StampFallbackServed(ctx, "mistral", "large", []string{"openai"}, "", "")
+	StampRoutingReason(ctx, []string{"a", "b"})
+
+	s := rt.Snapshot()
+	if s.RequestedModel != "caller-model" || s.RequestedVendor != "openai" {
+		t.Errorf("requested = %s/%s", s.RequestedVendor, s.RequestedModel)
+	}
+	if s.Vendor != "mistral" || s.Model != "large" {
+		t.Errorf("served = %s/%s", s.Vendor, s.Model)
+	}
+	if len(s.RoutingReason) != 2 {
+		t.Errorf("routing_reason = %v", s.RoutingReason)
+	}
+
+	// Without an explicit stamp, the first StampModel is what was asked for.
+	rt2 := NewRouting()
+	ctx2 := WithRouting(context.Background(), rt2)
+	StampModel(ctx2, "m1")
+	StampFallbackServed(ctx2, "", "m2", nil, "", "")
+	if got := rt2.Snapshot().RequestedModel; got != "m1" {
+		t.Errorf("requested_model = %q, want the first stamped model", got)
+	}
+}

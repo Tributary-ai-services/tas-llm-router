@@ -43,6 +43,10 @@ type AnthropicConfig struct {
 	// Features overrides the vendor extensions this provider may be sent; nil
 	// means the first-party Anthropic set (the pre-named-provider behaviour).
 	Features *providers.Features `yaml:"-"`
+	// Configured marks a provider added by configuration rather than the
+	// built-in "anthropic"; its provider-level capability card is then built
+	// from its own entry, never from Anthropic's (AIQG-137).
+	Configured bool `yaml:"-"`
 }
 
 // NewAnthropicProvider creates a new Anthropic provider instance
@@ -230,6 +234,10 @@ func (p *AnthropicProvider) hasRestrictedParams(model string) bool {
 }
 
 func (p *AnthropicProvider) GetCapabilities() types.ProviderCapabilities {
+	if p.config.Configured {
+		return providers.ConfiguredCapabilities(p.GetProviderName(), p.config.DisplayName,
+			providers.KindAnthropic, p.config.Models, p.Features())
+	}
 	return types.ProviderCapabilities{
 		ProviderName:              p.GetProviderName(),
 		DisplayName:               p.config.DisplayName,

@@ -1292,6 +1292,9 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 	// asked), then — for a running experiment — apply the variant's override
 	// (model swap / param sweep) BEFORE routing + stamping, so the event
 	// reflects the SERVED config. dry_run returns Apply=false (stamped only).
+	// AIQG-139: the model the caller asked for, before an experiment override
+	// or any fallback can replace it.
+	middleware.StampRequestedModel(r.Context(), req.Model)
 	var expReduction *policy.ReductionPolicy
 	if d := middleware.ResolveExperimentForRouting(r.Context(), req.Model, wf, r.URL.Path); d != nil && d.Apply {
 		applyExperimentOverride(&req, d.Override)

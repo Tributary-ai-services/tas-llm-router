@@ -92,6 +92,17 @@ type Routing struct {
 	routedVendor string
 	fallbackFrom []string
 
+	// What was asked for (AIQG-139). requestedModel is the request body's
+	// model (StampRequestedModel, else the first StampModel); requestedVendor
+	// the first stamped vendor. Neither is ever overwritten by a fallback.
+	requestedModel  string
+	requestedVendor string
+	// fallbackHops: every attempt that did not serve, once a fallback was
+	// attempted, same-provider hops included. routingReason: the routing
+	// decision's reasons, stamped when execution ends (success or failure).
+	fallbackHops  []events.FallbackHop
+	routingReason []string
+
 	// Routing-layer retry metadata for the MVP Reliability proxy.
 	// attemptCount=0 means unset; 1 = clean first try.
 	attemptCount int
@@ -287,6 +298,13 @@ type RoutingSnapshot struct {
 	RoutedVendor string
 	FallbackFrom []string
 
+	// AIQG-139: what was asked for, every hop that did not serve, and the
+	// routing decision's reasons.
+	RequestedModel  string
+	RequestedVendor string
+	FallbackHops    []events.FallbackHop
+	RoutingReason   []string
+
 	// Routing-layer retry signals (from types.RouterMetadata).
 	// RetrySet distinguishes "router didn't surface metadata" (no
 	// score) from "1 attempt, no fallback" (Healthy score).
@@ -411,6 +429,10 @@ func (r *Routing) Snapshot() RoutingSnapshot {
 		CredentialID:               r.credentialID,
 		RoutedVendor:               r.routedVendor,
 		FallbackFrom:               append([]string(nil), r.fallbackFrom...),
+		RequestedModel:             r.requestedModel,
+		RequestedVendor:            r.requestedVendor,
+		FallbackHops:               append([]events.FallbackHop(nil), r.fallbackHops...),
+		RoutingReason:              append([]string(nil), r.routingReason...),
 		AttemptCount:               r.attemptCount,
 		FallbackUsed:               r.fallbackUsed,
 		RetrySet:                   r.retrySet,
@@ -804,6 +826,9 @@ func StampVendor(ctx context.Context, vendor string) {
 	if r.vendor == "" {
 		r.vendor = vendor
 	}
+	if r.requestedVendor == "" {
+		r.requestedVendor = vendor
+	}
 }
 
 // StampCredentialSource records which key served the vendor call (Plan #14
@@ -898,6 +923,54 @@ func StampModel(ctx context.Context, model string) {
 	if r.model == "" {
 		r.model = model
 	}
+	if r.requestedModel == "" {
+		r.requestedModel = model
+	}
+}
+
+// StampRequestedModel records the model the caller asked for, before an
+// experiment override swaps it (AIQG-139). First write wins and it is never
+// restamped, so it survives every fallback. Paths that never call it get the
+// first StampModel value instead. Empty is a no-op.
+func StampRequestedModel(ctx context.Context, model string) {
+	if model == "" {
+		return
+	}
+	r := RoutingFromContext(ctx)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.requestedModel == "" {
+		r.requestedModel = model
+	}
+}
+
+// StampFallbackHop appends one attempt that did not serve (AIQG-139): called
+// once a fallback is under way, for the routed attempt and for every tier or
+// fallback provider that failed or was skipped, in order. Same-provider hops
+// included — that is the point.
+func StampFallbackHop(ctx context.Context, hop events.FallbackHop) {
+	r := RoutingFromContext(ctx)
+	if r == nil || hop.Provider == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fallbackHops = append(r.fallbackHops, hop)
+}
+
+// StampRoutingReason records the routing decision's reasons (AIQG-139).
+// Overwrites: execution stamps the final list once, when it ends.
+func StampRoutingReason(ctx context.Context, reasons []string) {
+	r := RoutingFromContext(ctx)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routingReason = append([]string(nil), reasons...)
 }
 
 // StampStreaming records whether the inbound request asked for a
