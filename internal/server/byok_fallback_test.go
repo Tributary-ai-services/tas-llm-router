@@ -104,7 +104,22 @@ func newFallbackRig(t *testing.T, creds *credentials.Resolver) fallbackRig {
 	a := namedOpenAI("openai", primary.srv.URL, "shared-openai")
 	r.RegisterProvider("openai", a)
 	r.RegisterProvider("mistral", namedOpenAI("mistral", second.srv.URL, "shared-mistral"))
-	return fallbackRig{s: &Server{logger: lg, router: r, credResolver: creds}, routed: a, primary: primary, second: second}
+	// Route-rule execution on, so the chain tests below exercise a rule's
+	// chain; request-fallback tests carry no chain and are unaffected.
+	s := &Server{logger: lg, router: r, credResolver: creds, routeRuleExec: routeRuleSwitch{all: true}}
+	return fallbackRig{s: s, routed: a, primary: primary, second: second}
+}
+
+// runBuffered drives the one execution path the buffered handler uses.
+func runBuffered(s *Server, ctx context.Context, req *types.ChatRequest, p providers.LLMProvider, md *types.RouterMetadata) (*types.ChatResponse, error) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	return execute(s, r, req, p, md, s.bufferedAttempts())
+}
+
+// runExecStream drives the one execution path the streaming handler uses.
+func runExecStream(s *Server, ctx context.Context, req *types.ChatRequest, p providers.LLMProvider, md *types.RouterMetadata) (<-chan *types.ChatChunk, error) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	return execute(s, r, req, p, md, s.streamAttempts(s.canFailOver(ctx, req)))
 }
 
 func tenantCtx() (context.Context, *middleware.Routing) {
@@ -132,7 +147,7 @@ func TestRequestFallback_UsesTheFallbackProvidersOwnStoredKey(t *testing.T) {
 	before := testutil.ToFloat64(routermetrics.ProviderFallbackTotal.WithLabelValues("openai", "mistral", "request_fallback", "served"))
 
 	md := &types.RouterMetadata{Provider: "openai"}
-	if _, err := rig.s.attemptCompletionWithRetryAndFallback(ctx, fallbackReq(), rig.routed, md); err != nil {
+	if _, err := runBuffered(rig.s, ctx, fallbackReq(), rig.routed, md); err != nil {
 		t.Fatalf("fallback should have served: %v", err)
 	}
 
@@ -165,7 +180,7 @@ func TestRequestFallback_SharedKeyWhenTenantAllowsIt(t *testing.T) {
 	}))
 	ctx, rt := tenantCtx()
 	md := &types.RouterMetadata{Provider: "openai"}
-	if _, err := rig.s.attemptCompletionWithRetryAndFallback(ctx, fallbackReq(), rig.routed, md); err != nil {
+	if _, err := runBuffered(rig.s, ctx, fallbackReq(), rig.routed, md); err != nil {
 		t.Fatalf("fallback should have served: %v", err)
 	}
 	if got := rig.second.calls(); len(got) != 1 || got[0] != "Bearer shared-mistral" {
@@ -184,7 +199,7 @@ func TestRequestFallback_BYOKOnlySkipsAProviderWithNoKey(t *testing.T) {
 	before := testutil.ToFloat64(routermetrics.ProviderFallbackTotal.WithLabelValues("openai", "mistral", "request_fallback", "skipped_byok"))
 
 	md := &types.RouterMetadata{Provider: "openai"}
-	if _, err := rig.s.attemptCompletionWithRetryAndFallback(ctx, fallbackReq(), rig.routed, md); err == nil {
+	if _, err := runBuffered(rig.s, ctx, fallbackReq(), rig.routed, md); err == nil {
 		t.Fatal("with the only fallback skipped, the request must fail")
 	}
 	if got := rig.second.calls(); len(got) != 0 {
@@ -206,7 +221,7 @@ func TestRequestFallback_PerRequestHeaderKeyStaysWithTheRoutedProvider(t *testin
 	ctx, _ := tenantCtx()
 	ctx = upstreamkey.With(ctx, "openai", "sk-from-header")
 	md := &types.RouterMetadata{Provider: "openai"}
-	if _, err := rig.s.attemptCompletionWithRetryAndFallback(ctx, fallbackReq(), rig.routed, md); err != nil {
+	if _, err := runBuffered(rig.s, ctx, fallbackReq(), rig.routed, md); err != nil {
 		t.Fatalf("fallback should have served: %v", err)
 	}
 	if got := rig.second.calls(); len(got) != 1 || got[0] != "Bearer shared-mistral" {
@@ -224,13 +239,19 @@ func TestStreamingFallback_UsesTheFallbackProvidersOwnKey(t *testing.T) {
 	md := &types.RouterMetadata{Provider: "openai"}
 	// The fake vendor answers with JSON, not SSE; what is asserted is which key
 	// reached it, which is decided before the body is read.
-	_, _ = rig.s.attemptStreamingWithFallback(ctx, req, rig.routed, md)
+	// Since AIQG-134 a stream with a failover option is held until its first
+	// frame, so mistral's non-SSE reply reads as a stream that failed before
+	// the first byte and the request fails; the key is still what is asserted.
+	ch, err := runExecStream(rig.s, ctx, req, rig.routed, md)
+	if err == nil {
+		drain(ch)
+	}
 	for _, a := range rig.second.calls() {
 		if a != "Bearer sk-mistral-tenant" {
 			t.Fatalf("mistral received %q; it must only ever receive its own key", a)
 		}
 	}
-	if len(rig.second.calls()) > 0 {
+	if err == nil {
 		if snap := rt.Snapshot(); snap.Vendor != "mistral" {
 			t.Errorf("vendor = %q after a served streaming fallback", snap.Vendor)
 		}
@@ -250,7 +271,7 @@ func TestChainWalk_TierOnAnotherProviderGetsItsOwnKey(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
 
 	md := &types.RouterMetadata{Provider: "openai", Model: "m"}
-	if _, err := rig.s.completeWithFallback(r, &types.ChatRequest{Model: "m", Messages: []types.Message{{Role: "user", Content: "hi"}}}, rig.routed, md); err != nil {
+	if _, err := execute(rig.s, r, &types.ChatRequest{Model: "m", Messages: []types.Message{{Role: "user", Content: "hi"}}}, rig.routed, md, rig.s.bufferedAttempts()); err != nil {
 		t.Fatalf("the chain's mistral tier should have served: %v", err)
 	}
 	if got := rig.second.calls(); len(got) != 1 || got[0] != "Bearer sk-mistral-tenant" {
@@ -273,7 +294,7 @@ func TestChainWalk_BYOKOnlySkipsTheTier(t *testing.T) {
 	}, nil))
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
 	md := &types.RouterMetadata{Provider: "openai", Model: "m"}
-	if _, err := rig.s.completeWithFallback(r, &types.ChatRequest{Model: "m", Messages: []types.Message{{Role: "user", Content: "hi"}}}, rig.routed, md); err == nil {
+	if _, err := execute(rig.s, r, &types.ChatRequest{Model: "m", Messages: []types.Message{{Role: "user", Content: "hi"}}}, rig.routed, md, rig.s.bufferedAttempts()); err == nil {
 		t.Fatal("the only tier was skipped, so the request must fail")
 	}
 	if got := rig.second.calls(); len(got) != 0 {

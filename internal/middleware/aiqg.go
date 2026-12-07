@@ -1470,3 +1470,13 @@ func WithResolvedEnforcementForTest(ctx context.Context, mode resilience.Mode, a
 func WithResolvedTenantForTest(ctx context.Context, tenantID string) context.Context {
 	return withResolvedTenant(ctx, tenantID)
 }
+
+// WithResolvedRoutingForTest injects a full policy resolution — target, chain,
+// constraints, limits — without a dashboard. Test-only: the production path
+// always comes from resolve. Used to drive every completion route through the
+// server with a route rule in force (AIQG-134).
+func WithResolvedRoutingForTest(ctx context.Context, res policy.Resolution) context.Context {
+	h := &bundleResolutionHolder{}
+	h.set(res)
+	return context.WithValue(ctx, bundleResolutionCtxKey{}, h)
+}

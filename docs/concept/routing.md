@@ -253,13 +253,18 @@ Two different mechanisms are both called "fallback" in this document, and the
 table below contains both, so keep them apart from here on. The **rule fallback
 chain** (also "the chain", stored as `preferred_chain` on a route rule) is the
 failover plan your tenant administrator writes: an ordered list of tiers, each
-naming a vendor *and* a model. It never runs on this gateway. **Body-level
-fallback** is the `fallback_config` (and `retry_config`) object *you* put in a
-request body: it retries the same model on other registered vendors, ignores the
-rule chain entirely, and is the only failover that runs. Both are written to set
-`X-TAS-Router-Fallback-Used` (`internal/server/fallback.go:147`,
-`internal/server/server.go:2656`), so were the chain ever reached, that header
-alone would not say which one acted.
+naming a vendor *and* a model. Since AIQG-134 it is walked on every completion
+route, but only for tenants the route-rule execution switch covers
+(`AIQG_ROUTE_RULE_EXECUTION_ENABLED`, or `AIQG_ROUTE_RULE_EXECUTION_TENANTS`),
+and the switch is off by default. **Body-level fallback** is the
+`fallback_config` (and `retry_config`) object *you* put in a request body: it
+retries the same model on other registered vendors. When a rule chain applies to
+your request, the chain **replaces** `fallback_config` — the two never combine,
+and `routing_reason` says `request fallback_config not used: this route rule's
+fallback.chain takes precedence`. Both set `X-TAS-Router-Fallback-Used`
+(`walkChain` and `walkRequestFallback` in `internal/server/fallback.go`), so the
+header alone does not say which acted: a chain tier also changes
+`X-TAS-Router-Model` and writes `fallback tier <n>: ...` to `routing_reason`.
 
 | Cause | How you would know | Live here? |
 |---|---|---|
@@ -268,16 +273,16 @@ alone would not say which one acted.
 | **The same rule also replaced your model.** A pin may carry a model as well as a vendor, and then your `model` field is overwritten before routing starts | `X-TAS-Router-Model` differs from what you sent — **and that is the only signal.** The rewrite appends nothing to `routing_reason`; the pin is recorded, the model substitution is not (`internal/server/server.go:1104-1109`) | Yes, if your tenant has such a rule |
 | **Your tenant forbids the vendor** the strategy picked, so a permitted one was used instead | `routing_reason` contains `strategy chose <vendor>, which tenant constraints deny; used <other>` | Yes, if constraints are configured |
 | **The pinned vendor could not be used** — denied, unconfigured, failing its health probe, or not selling your model — so the pin was dropped | `routing_reason` begins `pinned provider <vendor> ` and names which of the four it was | Yes |
-| **Your own `fallback_config` sent it elsewhere** after the first vendor failed. This is a body field you set, and it ignores `preferred_chain` entirely | `X-TAS-Router-Fallback-Used: true`, and `routing_reason` contains `Fallback to <vendor>` | Yes, only when you set it |
+| **Your own `fallback_config` sent it elsewhere** after the first vendor failed. This is a body field you set, and it ignores `preferred_chain` entirely. It never reaches a vendor your tenant's constraints deny, and it does not run when a rule chain applies | `X-TAS-Router-Fallback-Used: true`, and `routing_reason` contains `Fallback to <vendor>` | Yes, only when you set it |
 | **Two vendors advertise the same model name** and the cheaper one won | `X-TAS-Router-Provider` is whichever priced lower. Cannot happen with the twelve models served today, nor with the forty-six `b702931` ships; an operator adding an alias to both vendors creates it | No, not as configured |
-| **A rule's failover chain advanced a tier**, replacing both vendor and model | `X-TAS-Router-Fallback-Used: true` with a model you never sent | **No** — the chain's code has no reachable caller |
+| **A rule's failover chain advanced a tier**, replacing both vendor and model | `X-TAS-Router-Fallback-Used: true` with a model you never sent, and `fallback tier <n>` in `routing_reason` | **No** — reachable since AIQG-134, but the route-rule execution switch is off on this gateway |
 | **The circuit breaker moved you off a failing vendor** | `routing_reason` contains `breaker ejected <vendor>; routed to <other>` | **No** — off gateway-wide |
-| **Affinity held you on a warm-cache vendor** | An affinity line in `routing_reason` | **No** — off gateway-wide, and its recording step is unreachable |
+| **Affinity held you on a warm-cache vendor** | An affinity line in `routing_reason` | **No** — off gateway-wide (its recording step is reachable since AIQG-134) |
 | **The model registry rewrote your model name** before any of the above ran | `router_metadata.original_model` and `resolved_model` both appear | **No** — the registry is not enabled |
 
 Five of those eleven cannot happen on this gateway today: the two-vendor alias
 because no shipped model is sold by two vendors, and the other four because the
-mechanism is off or unreachable. That is the gap this
+mechanism is switched off. That is the gap this
 document exists to make visible, and the next section is the inventory behind it.
 
 If you are holding a response right now and want the short version: read
@@ -393,7 +398,7 @@ flowchart TD
   J --> K["affinity, last and weakest<br/>internal/routing/affinity.go:48<br/>INERT — off on this gateway"]
   K --> L["X-TAS-Router-* headers<br/>internal/server/server.go:1823"]
   L --> M["vendor call<br/>internal/server/server.go:2545"]
-  M -.-> N["route-rule fallback chain<br/>internal/server/fallback.go:44<br/>UNREACHABLE — no caller"]
+  M -.-> N["route-rule fallback chain<br/>internal/server/fallback.go walkChain<br/>INERT — route-rule execution switch off"]
   classDef inert fill:#eee,stroke:#999,stroke-dasharray:4 3,color:#555
   class R,J,K,N inert
 ```
@@ -579,15 +584,15 @@ and a row marked *Observed* describes what an older build did on one day.
 | `model` in the request body | Selects the vendor whenever exactly one vendor advertises the name. Since `3b8526e` that includes the Claude 5 names, which before it were unknown and failed with a free 503. `b702931` adds thirty-four more names (`gpt-5`, `o3`, `claude-opus-4-8` and others) that still 503 today because it is not deployed | Gateway | Observed (2026-08-27); catalog re-read from live `/v1/models` 2026-10-05 and 2026-10-06 (twelve names); the forty-six-name catalog is Source |
 | `optimize_for` in the body | Never reaches a decision. Every name in the deployed table is served by exactly one vendor, so the strategy is always `specific`, which is chosen before `optimize_for` is consulted; an unknown name fails at selection instead. A rule selection pre-empts it as well | Gateway | Source (reasoning); Observed (ignored, on a rule-carrying tenant) |
 | `retry_config` / `fallback_config` in the body | The only failover that runs. See "The fallback that does work" | Gateway | Observed |
-| `TAS-Conversation-Id` header | No effect — affinity is off gateway-wide, and the recording step is unreachable in code | Gateway | Observed |
+| `TAS-Conversation-Id` header | No effect — affinity is off gateway-wide | Gateway | Observed |
 | `TAS-Workflow` header | Chooses which verbosity and quality row is looked up. Accepts six values only; anything else is silently discarded | Gateway | Observed |
 | Rule pin (`provider_override`) | Overrides the strategy; escapes to the chain or the strategy when unusable. Since 2026-09 a pin is also unusable when the pinned vendor does not advertise your model, which used to produce a paid 500 | Tenant | Source |
 | Tenant vendor constraints | Refuse a denied vendor at request time; fail the request when nothing is permitted | Tenant | Source |
-| Rule fallback chain | Does not run — the walk has no reachable caller, for any tenant | Gateway | Observed (absent) |
+| Rule fallback chain | Runs on every completion route (buffered and streamed, before the first byte) for tenants the route-rule execution switch covers; replaces `fallback_config` when it applies. The switch is off by default (AIQG-134) | Gateway switch, then tenant | Source |
 | Rule selection `expected_cost` | Runs and abstains, picking what the price table would have picked. Whether it runs at all depends on your rule; that it abstains depends on the measurement floor, which is gateway-wide | Tenant (runs) / Gateway (abstains) | Observed |
 | Rule selection `weighted` | Splits traffic by relative weights, hashing the conversation identity so a conversation stays put. Whether configuring it changes anything is untested | Tenant | Source |
 | Rule quality gates | Remove candidates below an efficacy floor (structural, judged, or both) or above an assurance severity, before pricing, and yield rather than empty the set. Whether configuring them changes anything is untested | Tenant | Source |
-| Rule context / output limits | Do not run — same unreachable branch as the chain, for any tenant | Gateway | Observed (absent) |
+| Rule context / output limits | Same switch as the chain. When on, every request is checked against its model's advertised window (rule or no rule), a breach advances the chain or returns 400, and `max_tokens` is lowered to the route's cap; an unset `max_tokens` is left to the vendor unless the route sets a cap | Gateway switch, then tenant | Source |
 | Image content in a request | No vendor advertises vision any more, so a request that mixes image parts with tools or an explicit `required_features` has an empty candidate set and fails routing. Image parts on a plain request are dropped by the translator instead | Gateway | Source |
 
 **Gateway configuration, which only an operator can change**
@@ -631,10 +636,10 @@ these rows describe is the same code the gateway is running. Rows marked
 
 | Fact | Consequence | Evidence (Source = `b702931`; Observed = 2026-08-27, `v5.86`, unless dated) |
 |---|---|---|
-| `completeWithFallback` has no reachable caller | The rule chain, pre-flight context check, tenant output cap, and served-affinity recording all never run | Source (call graph) confirmed by Observed: an over-window prompt that the pre-flight check would have caught was forwarded to the vendor and returned 200 |
+| Until AIQG-134, `completeWithFallback` had no reachable caller | The rule chain, pre-flight context check, tenant output cap, and served-affinity recording never ran. Fixed by routing every completion through one `execute` path (`internal/server/fallback.go`); a source and a handler test fail if a route bypasses it. Rule chain and limits stay behind the route-rule execution switch, off by default | Source (call graph) confirmed by Observed before the fix: an over-window prompt that the pre-flight check would have caught was forwarded to the vendor and returned 200 |
 | `round_robin` is unreachable | Nothing can select it; it is not an option | Source. `determineStrategy` returns only the other three and no other caller sets it; no configuration path reaches the constant |
 | Vendor adapters refuse to price unknown models | An unrecognised model name fails at selection with 503 rather than routing anywhere | Observed, twice; and once more on 2026-10-04 in Loki, a `claude-opus-5-5` request on `aiqg-v5.91` (before the Claude 5 catalog) recorded as `http_status: 503`, `end_to_end_ms: 3`, no `vendor` |
-| A chain tier replaces the model as well as the vendor | Were the chain live, your response could name a model you did not send | Source |
+| A chain tier replaces the model as well as the vendor | With the switch on, your response can name a model you did not send | Source |
 | Body-level fallback does not re-check that vendor and model agree | A `fallback_config` retry re-sends your model name to a vendor that does not serve it, so cross-vendor fallback cannot succeed on this gateway | Observed |
 | A pin *is* now checked against your model | A rule pinning a vendor that does not advertise your model is dropped with a recorded reason rather than producing a paid 500. A vendor whose model list is empty is exempt — an empty list means "cannot tell", not "serves nothing" | Source |
 | Streaming never retries | `retry_config` is not consulted on the streaming path, and no `RecordOutcome` call is made there. Since 2026-09 a stream that dies mid-answer ends with an explicit error event instead of the ordinary terminator | Source |
@@ -1179,34 +1184,30 @@ is walked by the completion handler rather than by the router
 (`internal/server/fallback.go:16-21`), because only the caller knows whether an
 attempt actually failed.
 
-That walk lives in `completeWithFallback` (`internal/server/fallback.go:44`), and
-on the deployed gateway it does not execute. `handleChatCompletion` dispatches to
-`handleNonStreamingCompletionWithRetry` (`internal/server/server.go:1428`), which
-calls `attemptCompletionWithRetryAndFallback`
-(`internal/server/server.go:2545`) — a separate, older path driven by the
-client-supplied `retry_config` and `fallback_config` body fields.
-`completeWithFallback` has exactly one caller,
-`handleNonStreamingCompletion` (`internal/server/server.go:1772`), which in turn
-has one caller inside `handleStreamingCompletion`
-(`internal/server/server.go:1922`) — and `handleStreamingCompletion` has no
-callers at all. The whole branch is unreachable.
+Until AIQG-134 that walk lived in `completeWithFallback`, which only a handler
+nothing called could reach, so on the deployed gateway it never executed — and
+neither did the pre-flight context-window check, the tenant output cap, or the
+recording of the served vendor that makes affinity stick on the next turn. This
+was confirmed live: a 70,000-character prompt sent to `gpt-3.5-turbo` estimates
+as 17,500 tokens against that model's 16,385-token window, which `CheckLimits`
+would have flagged, and the gateway returned HTTP 200 having sent the request to
+OpenAI unchanged.
 
-Four behaviours ride on that branch and therefore do not run today: the
-route-rule fallback chain, the pre-flight context-window check
-(`internal/server/fallback.go:61`), the tenant output cap
-(`internal/server/fallback.go:71`), and the recording of the served vendor that
-makes affinity stick on the next turn (`internal/server/fallback.go:78`). This
-was confirmed live, not only read: a 70,000-character prompt sent to
-`gpt-3.5-turbo` estimates as 17,500 tokens against that model's 16,385-token
-window, which `CheckLimits` (`internal/routing/limits.go:96`) would have flagged;
-the gateway returned HTTP 200 having sent the request to OpenAI unchanged.
-Passive outlier detection still *records* outcomes on the live path
-(`internal/server/server.go:2614`), so that data is not lost — but recording
-without ejection changes no routing decision. Do not count it as a safeguard.
+Since AIQG-134 every completion route runs one function, `execute`
+(`internal/server/fallback.go`), which owns all four. Affinity recording is
+gated only by affinity's own switch. The rule chain and the limits are gated by
+the **route-rule execution switch** — `AIQG_ROUTE_RULE_EXECUTION_ENABLED=true`
+for every tenant, or `AIQG_ROUTE_RULE_EXECUTION_TENANTS` for listed tenant ids —
+which is off by default, so with no setting the gateway behaves as before. With
+it on, limits apply to every request, not only to rule traffic: a request whose
+estimate exceeds its model's advertised window is refused with a `400` naming
+the overage (or advances the chain, if one applies) without reaching the
+vendor. When a rule chain applies it replaces your `fallback_config`.
 
-### The fallback that does work
+### The request-level fallback
 
-The live path is driven by two optional body fields that predate route rules.
+With no rule chain applying, failover is driven by two optional body fields that
+predate route rules.
 They are TAS extensions to the vendor request shape, decoded directly on
 `/v1/chat/completions` and carried through the translators on `/v1/messages` and
 `/v1/responses` (`internal/server/tas_extensions.go:5-20`), so they are settable
@@ -1404,17 +1405,21 @@ authentication rejection, matching none of the four default substrings, is not.
 Both arrive looking identical from the outside, so you have to read the message
 text to tell a throttle from a bad key.
 
-**Streaming never retries, and a truncated answer used to be invisible.** A
-streaming request is served by `handleStreamingCompletionWithRetry`
-(`internal/server/server.go:2500`) despite the name: it calls
-`attemptStreamingWithFallback`, whose own comment says "no mid-stream retry"
-(`internal/server/server.go:2563`). Your `retry_config` is not consulted on that
-path at any point, and unlike the non-streaming path it makes no `RecordOutcome`
+**Streaming never retries, and fails over only before the first byte.** A
+streaming request goes through the same `execute` path as a buffered one, but
+its attempt makes one `StreamCompletion` call per provider: your `retry_config`
+does not repeat it, and unlike the buffered path it makes no `RecordOutcome`
 call, so a streaming failure still contributes nothing to the breaker's
-bookkeeping. A streaming failure before the first byte returns a **third** error
-string, `500 Streaming failed: ...` (`internal/server/server.go:2508`); a failure
-after the stream has opened cannot change the status code at all, because the 200
-was already written. If you need retry on streaming, it has to be yours.
+bookkeeping. When there is somewhere to fail over to (a rule chain that applies,
+or your `fallback_config`), the attempt is held until the vendor's first frame,
+so a refused stream, a first frame that is an error, or a stream that closes
+empty advances to the next tier before anything is written to you. Once a frame
+has been handed on, the vendor is committed: a later failure is relayed as an
+error event and never switches vendor mid-answer. A streaming failure before the
+first byte returns `500 Streaming failed: ...` (or the vendor's own 4xx); a
+failure after the stream has opened cannot change the status code at all,
+because the 200 was already written. If you need retry on streaming, it has to
+be yours.
 
 What *did* change, in 2026-09, is what a mid-stream death looks like to you.
 Both vendor adapters now push a terminal error frame onto the chunk stream when
@@ -1676,13 +1681,10 @@ registry is ever enabled, `fallback_used: true` will no longer tell you whether 
 vendor changed or only a model name did. The `fallback_reason` field described
 below is what separates them.
 
-One header exists in the source and never reaches you: `X-TAS-Stream-Fallback`,
-set when a streaming request has to be answered as a single JSON body because the
-vendor could not stream. It is set only on `handleStreamingCompletion`
-(`internal/server/server.go:1929`), which is on the unreachable branch described
-under "The fallback chain". It is also absent from the
-`Access-Control-Expose-Headers` list, so a browser client could not read it even
-if it were sent. Do not build on it.
+`X-TAS-Stream-Fallback` no longer exists. It was set when a streaming request was
+answered as a single JSON body because the vendor could not stream, only on a
+handler no route called; AIQG-134 removed that handler. A stream that cannot be
+opened is now a failed attempt like any other. Do not build on the header.
 
 **The `router_metadata` block** in a non-streaming response body is the only place
 the *reasoning* appears (`internal/types/responses.go:97`). Each layer that

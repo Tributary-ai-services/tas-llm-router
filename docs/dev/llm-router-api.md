@@ -307,19 +307,23 @@ at `dc1957b`):
   provider lists" case included every Claude 5 model name, which is what
   Claude Code sends; re-checked at `3b8526e`, the committed catalogue now
   lists them.
-- **Automatic failover today requires you to ask for it in the request.** The
-  tenant-configured fallback chain is not reachable from any route (see the
-  note under "How it works end to end"). What does run is the older per-request
-  mechanism: send `fallback_config` with `"enabled": true` in the request body
-  (`internal/types/requests.go:33`, fields at `:209`–`214`) and a failed attempt
-  is retried on each other configured provider in turn
-  (`internal/server/server.go:2555`–`2558`, `:2637`–`2665`); add `retry_config`
-  to retry the same provider first. Without either, one vendor failure is one
-  `500`. Each extra attempt may bill. Note that this loop passes your request
-  on **with the same model name** and picks "every provider except the one that
-  failed" (`internal/server/server.go:2742`–`2754`), so for a model only one
-  vendor serves, the fallback call will most likely be rejected by the other
-  vendor as well — not exercised live, so treat that consequence as inferred.
+- **Automatic failover comes from one of two places, never both.** A matched
+  route rule's `fallback.chain` is walked on every completion route — buffered,
+  and streamed up to the first byte — for tenants the route-rule execution
+  switch covers (`AIQG_ROUTE_RULE_EXECUTION_ENABLED=true`, or the tenant id in
+  `AIQG_ROUTE_RULE_EXECUTION_TENANTS`; off by default, AIQG-134). Otherwise the
+  per-request mechanism runs: send `fallback_config` with `"enabled": true` and a
+  failed attempt is retried on each other configured provider in turn
+  (`walkRequestFallback`, `internal/server/fallback.go`), skipping any vendor the
+  tenant's constraints deny; add `retry_config` to retry the same provider first.
+  When a rule chain applies, it replaces `fallback_config` — the request-level
+  walk would extend the operator's plan with targets it never named — and
+  `routing_reason` records that. Without either, one vendor failure is one
+  error response. Each extra attempt may bill. The request-level loop passes
+  your request on **with the same model name** and picks "every provider except
+  the one that failed", so for a model only one vendor serves, the fallback call
+  will most likely be rejected by the other vendor as well — not exercised live,
+  so treat that consequence as inferred.
 
 **Is using the gateway mandatory?** Not recorded. The repository's
 root guidance file for coding assistants describes it as "the centralized LLM
@@ -479,27 +483,21 @@ has capacity. A context overflow is never the provider's fault, yet a
 larger-window tier serves it unchanged. If the failure class is in the tenant's
 `fallback.on` list, the chain advances and the loop repeats.
 
-> [!UNVERIFIED] **The chain walk described above does not appear to be reachable
-> from any HTTP route** (new finding, 2026-09-21). The walk lives in
-> `completeWithFallback` (`internal/server/fallback.go:44`), whose only caller is
-> `handleNonStreamingCompletion` (`internal/server/server.go:1773`), whose only
-> caller is the streaming-unsupported branch of `handleStreamingCompletion`
-> (`internal/server/server.go:1930`) — and nothing calls
-> `handleStreamingCompletion`. `handleChatCompletion` always dispatches to the
-> older `handleStreamingCompletionWithRetry` or
-> `handleNonStreamingCompletionWithRetry` (`internal/server/server.go:1424`–`1429`),
-> and that path makes one attempt, retries only if the request body carried a
-> `retry_config`, and tries other providers only if it carried a
-> `fallback_config` (`internal/server/server.go:2545`–`2634`). Both are request
-> body fields (`internal/types/requests.go:32`–`33`, copied from `extra_body` on
-> the Anthropic surface at `internal/server/tas_extensions.go:34`–`39`), and no
-> code fills them with a default. The bypass
-> predates this refresh: `626060d` (#153) wired the walk into
-> `handleNonStreamingCompletion` while the dispatch already went elsewhere, and
-> no test drives the walk through a route. The tenant chain *is* still used at
-> routing time, when a set-aside pin enters tier 1. Read every statement below
-> about tiers advancing, `fallback.on`, and multi-hop billing as the design, and
-> confirm against a live request with a configured chain before relying on it.
+> **Reachability (AIQG-134, 2026-12-06).** Until AIQG-134 the walk above sat
+> in `completeWithFallback`, reachable only from a handler nothing called; every
+> route ran an older path that knew only `fallback_config`. Both handlers now
+> call one function, `execute` (`internal/server/fallback.go`), which applies
+> the rule's limits and output cap, attempts the routed provider (with
+> `retry_config`), walks the rule chain or else `fallback_config`, and records
+> served affinity. `TestEveryCompletionRouteAppliesTheRouteRuleChain` drives
+> `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and `/v1/responses`
+> (buffered and streamed) through it, and
+> `TestOnlyExecuteCallsProvidersForServedRequests` fails if any other server
+> file calls a provider. A stream fails over only before its first byte: an
+> attempt is held until its first frame when there is a failover option, so a
+> refused stream, a first-frame error or an empty stream can still advance; any
+> later error is relayed, never switched. Rule chain and limits apply only
+> where the route-rule execution switch is on (default off).
 
 The response is rendered back in the dialect of the surface that was called.
 
@@ -1557,9 +1555,9 @@ one is configured, otherwise normal strategy selection, and the reason is
 appended to the routing decision (`internal/routing/router.go:1382`–`1394`). And the
 fallback chain, if the tenant has one configured, replaces both provider **and**
 model with the tier's own (`internal/server/fallback.go:154`). Absent a
-configured chain there is no fallback at all: `completeWithFallback` returns the
-error immediately when `chain.Configured()` is false
-(`internal/server/fallback.go:81`–`83`).
+configured chain (or with the route-rule execution switch off) the rule adds no
+fallback: `execute` (`internal/server/fallback.go`) falls through to the
+caller's `fallback_config`, or returns the error.
 
 **No header pins a vendor per request.** The `TAS-*` header set is parsed
 exhaustively at `internal/middleware/aiqg_headers.go:96`–`103` and contains no
@@ -1920,7 +1918,7 @@ Code written against both — check for an error event *and* for a missing
 well.** `503 Routing failed` comes from `s.router.Route()` returning an error
 (`internal/server/server.go:1392`) — the router could not pick a provider at all,
 so no vendor was contacted and nothing was spent. Chain exhaustion is the *other*
-one: `attemptCompletionWithRetryAndFallback` returning an error surfaces as
+one: `execute` (`internal/server/fallback.go`) returning an error surfaces as
 `500 Completion failed` (`internal/server/server.go:1976`), logged internally as
 `All completion attempts failed`. By definition several vendor calls may have
 been made and billed before you saw it. Retrying a `503` is cheap; retrying a
@@ -2092,12 +2090,10 @@ at all — but the request does not stop there, and the outcome is worth
 understanding before you set an aggressive client timeout.
 
 The request context flows unchanged from the HTTP handler down into the vendor
-call: `completeWithFallback` takes `ctx := r.Context()`
-(`internal/server/fallback.go:50`) and hands it to `attempt`, which passes it
-straight to `provider.ChatCompletion(ctx, req)`
-(`internal/server/fallback.go:194`); the retrying path that live requests
-actually take does the same, passing `r.Context()` down to the same call
-(`internal/server/server.go:1972`, `:2613`). Go's HTTP server cancels that context when
+call: `execute` (`internal/server/fallback.go`) takes `ctx := r.Context()` and
+hands it to every attempt, which passes it straight to
+`provider.ChatCompletion(ctx, req)` or `StreamCompletion`. A chain walk stops
+advancing once that context is done. Go's HTTP server cancels that context when
 the client goes away, so **the upstream vendor call is cancelled too** — the
 gateway does not keep generating tokens for a caller that left.
 
@@ -2116,28 +2112,19 @@ call can cost you the next one.
 > covers. The classification and the eligibility are verified; the billing
 > consequence is inferred. If aggressive client timeouts matter to your cost
 > model, measure it rather than trusting this paragraph. Since 2026-09-21 there
-> is a second reason to measure: the tier walk itself may not run on live
-> requests (see "How it works end to end"). On the path that does run, a
+> is a second reason to measure: the tier walk runs only where the route-rule
+> execution switch is on (see "How it works end to end"); a cancelled context
+> stops the walk before the next tier. Separately, a
 > caller-supplied `retry_config` stops at its next backoff wait once the context
 > is cancelled (`internal/server/server.go:2604`–`2609`).
 
-One more streaming surprise: if the provider does not support streaming at all,
-the request silently becomes non-streaming. `StreamCompletion` returning an error
-falls through to `handleNonStreamingCompletion`
-(`internal/server/server.go:1924`–`1932`), so a request that set `"stream": true`
-can come back as a single ordinary JSON body with no SSE framing. A client that
-assumes SSE because it asked for SSE will fail to parse a perfectly successful
-response. Branch on the response `Content-Type`, not on what you requested.
-Since `76fa529` that branch also sets the response header
-`X-TAS-Stream-Fallback: true` (`internal/server/server.go:1929`).
-
-> [!UNVERIFIED] The fallback in the paragraph above sits in
-> `handleStreamingCompletion`, which no route calls (see the note under "How it
-> works end to end"). On the live dispatch, a stream that cannot be opened goes
-> through `attemptStreamingWithFallback` and ends as `500 Streaming failed: …`
-> rather than as a JSON body (`internal/server/server.go:2505`–`2509`,
-> `:2564`–`2580`). New finding, 2026-09-21; not exercised live. Branching on
-> `Content-Type` stays correct either way.
+A stream that cannot be opened is a failed attempt like any other: it advances
+the rule chain or `fallback_config` if one applies, and otherwise ends as
+`500 Streaming failed: …` (or the vendor's own 4xx). The older behaviour of
+silently downgrading to a non-streaming JSON body with
+`X-TAS-Stream-Fallback: true` lived in a handler no route called, and was
+removed with it in AIQG-134. Branching on the response `Content-Type` stays
+correct either way.
 
 ## Extension points
 

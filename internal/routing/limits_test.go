@@ -67,3 +67,44 @@ func TestOutputCapLowersButNeverRaises(t *testing.T) {
 		t.Fatalf("a smaller request should win: %d", got)
 	}
 }
+
+func capsRouter(t *testing.T) *Router {
+	t.Helper()
+	r := chainRouter(t)
+	r.RegisterProvider("capped", &stubProvider{name: "capped", models: []types.ModelInfo{
+		{Name: "m", MaxContextWindow: 1000, MaxOutputTokens: 4000},
+	}})
+	return r
+}
+
+func intp(v int) *int { return &v }
+
+// AIQG-134: a caller who set no max_tokens, on a route with no output cap,
+// keeps the vendor default. Filling in the advertised maximum would RAISE the
+// ceiling on every such request — and this ran on no live traffic before
+// AIQG-134, so nobody had seen it do so.
+func TestApplyOutputCap_LeavesAnUnsetMaxTokensAloneWithoutACap(t *testing.T) {
+	r := capsRouter(t)
+	req := &types.ChatRequest{}
+	if _, changed := r.ApplyOutputCap(context.Background(), "capped", "m", req); changed || req.MaxTokens != nil {
+		t.Fatalf("an uncapped route set max_tokens to %v", *req.MaxTokens)
+	}
+}
+
+func TestApplyOutputCap_RouteCapBindsAnUnsetMaxTokens(t *testing.T) {
+	r := capsRouter(t)
+	ctx := WithLimits(context.Background(), resilience.Limits{MaxOutputTokens: 256})
+	req := &types.ChatRequest{}
+	got, changed := r.ApplyOutputCap(ctx, "capped", "m", req)
+	if !changed || got != 256 || req.MaxTokens == nil || *req.MaxTokens != 256 {
+		t.Fatalf("route cap did not bind an unset max_tokens: %d %v", got, changed)
+	}
+}
+
+func TestApplyOutputCap_AdvertisedCeilingStillLowersAnOversizedRequest(t *testing.T) {
+	r := capsRouter(t)
+	req := &types.ChatRequest{MaxTokens: intp(9000)}
+	if got, changed := r.ApplyOutputCap(context.Background(), "capped", "m", req); !changed || got != 4000 {
+		t.Fatalf("got %d %v, want lowered to the advertised 4000", got, changed)
+	}
+}

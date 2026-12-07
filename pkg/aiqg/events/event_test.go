@@ -489,6 +489,35 @@ func TestLogEmitter_PromotesAffinity(t *testing.T) {
 	}
 }
 
+// AIQG-134: a vendor switch must be visible off the response log line, not
+// only inside the payload.
+func TestLogEmitter_PromotesFailover(t *testing.T) {
+	emit := func(resp ResponseEvent) map[string]any {
+		cap := &fieldCapture{}
+		l := logrus.New()
+		l.SetOutput(testWriter{t})
+		l.AddHook(cap)
+		e := &LogEmitter{Logger: l}
+		reqEnv := RequestEnvelope{Type: TypeRequest, ID: "req-1", Data: RequestEvent{RequestEventID: "req-1"}}
+		respEnv := ResponseEnvelope{Type: TypeResponse, ID: "resp-1", Data: resp}
+		if err := e.Emit(context.Background(), reqEnv, respEnv); err != nil {
+			t.Fatalf("Emit: %v", err)
+		}
+		return cap.entries[1]
+	}
+	got := emit(ResponseEvent{Status: StatusSuccess, HTTPStatus: 200, Vendor: "mistral",
+		RoutedVendor: "openai", FallbackFrom: []string{"openai", "groq"}})
+	requireField(t, got, "routed_vendor", "openai")
+	requireField(t, got, "fallback_from", "openai,groq")
+
+	got = emit(ResponseEvent{Status: StatusSuccess, HTTPStatus: 200, Vendor: "openai"})
+	for _, k := range []string{"routed_vendor", "fallback_from"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%s promoted with no failover", k)
+		}
+	}
+}
+
 // ptrI64 returns a pointer to an int64 literal. Used only by tests
 // that need to populate Snapshot fields without spinning up a full
 // instrumentation.Collector run.

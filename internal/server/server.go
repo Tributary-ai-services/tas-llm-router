@@ -63,14 +63,17 @@ type Server struct {
 	// a per-tenant control overrides. When no tenant control is set, this alone
 	// decides whether affinity acts.
 	affinityDefaultEnabled bool
-	router                 *routing.Router
-	httpServer             *http.Server
-	logger                 *logrus.Logger
-	config                 *ServerConfig
-	securityMiddleware     *middleware.SecurityMiddleware
-	validationMiddleware   *middleware.ValidationMiddleware
-	gatekeeper             *gatekeeper.Client
-	gatekeeperConfig       *gatekeeper.Config
+	// routeRuleExec decides per request whether a matched route rule's
+	// fallback.chain and limits apply (AIQG-134 rollout guard; fallback.go).
+	routeRuleExec        routeRuleSwitch
+	router               *routing.Router
+	httpServer           *http.Server
+	logger               *logrus.Logger
+	config               *ServerConfig
+	securityMiddleware   *middleware.SecurityMiddleware
+	validationMiddleware *middleware.ValidationMiddleware
+	gatekeeper           *gatekeeper.Client
+	gatekeeperConfig     *gatekeeper.Config
 	// extractionApplyDisabled is the global break-glass kill-switch for
 	// active payload reduction (Plan #7 Phase 4). When true the gateway
 	// never APPLIES a reduction — active bundles downgrade to shadow
@@ -341,6 +344,19 @@ type AIQGServerConfig struct {
 
 	// SemCache is the C4 semantic response cache (docs/AIQG-SEMANTIC-CACHING.md).
 	SemCache AIQGSemCacheConfig `yaml:"semantic_cache"`
+
+	// RouteRuleExecution gates applying a matched route rule's fallback.chain
+	// and limits to live traffic (AIQG-134). Mirrors
+	// config.AIQGRouteRuleExecutionConfig.
+	RouteRuleExecution AIQGRouteRuleExecutionConfig `yaml:"route_rule_execution"`
+}
+
+// AIQGRouteRuleExecutionConfig is the AIQG-134 rollout guard. Enabled turns
+// route-rule chain + limits on for every tenant; Tenants turns them on for the
+// listed tenant ids only. Both empty (the default) keeps them off.
+type AIQGRouteRuleExecutionConfig struct {
+	Enabled bool     `yaml:"enabled"`
+	Tenants []string `yaml:"tenants"`
 }
 
 // AIQGAffinityConfig configures provider affinity. Mirrors
@@ -752,6 +768,11 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 			}
 			server.affinity = affinity.New(store, acfg)
 			server.affinityDefaultEnabled = config.AIQG.Affinity.Enabled
+			server.routeRuleExec = newRouteRuleSwitch(config.AIQG.RouteRuleExecution)
+			logger.WithFields(logrus.Fields{
+				"all_tenants": config.AIQG.RouteRuleExecution.Enabled,
+				"tenants":     len(server.routeRuleExec.tenants),
+			}).Info("AIQG route-rule execution (fallback.chain + limits) configured")
 			if config.AIQG.Affinity.Enabled {
 				logger.WithFields(logrus.Fields{
 					"backend":    backend,
@@ -1538,9 +1559,9 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 
 	// Handle streaming vs non-streaming with retry/fallback support
 	if req.Stream {
-		s.handleStreamingCompletionWithRetry(w, r, &req, provider, metadata)
+		s.handleStreamingCompletion(w, r, &req, provider, metadata)
 	} else {
-		s.handleNonStreamingCompletionWithRetry(w, r, &req, provider, metadata)
+		s.handleNonStreamingCompletion(w, r, &req, provider, metadata)
 	}
 }
 
@@ -1885,6 +1906,13 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request) {
 // genuinely retryable failure keeps the retryable wording. 408 and 429 stay
 // retryable because they are the two 4xx that mean "later, not never".
 func (s *Server) upstreamFailure(r *http.Request, err error, prefix string) (status int, message string) {
+	// A route rule's limits refused the request before any vendor saw it and
+	// no tier could fit it. That is the caller's request being too large for
+	// every permitted target: a 400 naming the window and overage, not a 500.
+	var lb errLimitBreach
+	if errors.As(err, &lb) {
+		return http.StatusBadRequest, lb.b.Error()
+	}
 	var ue *types.UpstreamError
 	if !errors.As(err, &ue) || ue.Status == 0 {
 		// No vendor verdict to relay -- a dial failure, a cancellation, or a
@@ -1899,56 +1927,6 @@ func (s *Server) upstreamFailure(r *http.Request, err error, prefix string) (sta
 		return ue.Status, ue.Message
 	}
 	return http.StatusBadGateway, ue.Message
-}
-
-// handleNonStreamingCompletion handles non-streaming chat completions
-func (s *Server) handleNonStreamingCompletion(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, provider providers.LLMProvider, metadata *types.RouterMetadata) {
-	resp, err := s.completeWithFallback(r, req, provider, metadata)
-	if err != nil {
-		status, message := s.upstreamFailure(r, err, "Completion failed")
-		s.logger.WithError(err).
-			WithField("provider", metadata.Provider).
-			WithField("returned_status", status).
-			Error("Chat completion failed")
-		routermetrics.ErrorsTotal.WithLabelValues(metadata.Provider, "completion_failed").Inc()
-		s.writeErrorCtx(w, r, status, message)
-		return
-	}
-
-	// AIQG: stamp the vendor-reported token usage + finish_reason
-	// onto the routing sidecar so the response event carries
-	// TokenAccounting + the clear.Cost / clear.Efficacy dimension
-	// scores. No-ops outside AIQG mode.
-	if resp.Usage != nil {
-		middleware.StampTokenUsage(r.Context(), resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens)
-		// Same numbers the spend record uses, so the metric and the billing
-		// record cannot disagree.
-		routermetrics.ObserveTokens(metadata.Provider, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
-		if cost, ok := clear.DollarCost(metadata.Provider, resp.Model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens); ok {
-			routermetrics.ObserveCost(metadata.Provider, resp.Model, cost)
-		}
-	}
-	if len(resp.Choices) > 0 {
-		middleware.StampFinishReason(r.Context(), resp.Choices[0].FinishReason)
-		// AIQG (linked tier): tool_call_ids this response served, so a later
-		// request echoing them links back to this step.
-		middleware.StampServedToolCalls(r.Context(), servedToolCallIDs(resp))
-		s.stampToolCallsMade(r.Context(), resp)
-		// AIQG (prefix-chaining tier): hash of the conversation state this
-		// response leaves, so a later request re-sending it as prefix links
-		// to this turn's conversation.
-		middleware.StampStateHash(r.Context(), conversationStateHash(req, resp))
-	}
-	if metadata != nil {
-		middleware.StampRetryMetadata(r.Context(), metadata.AttemptCount, metadata.FallbackUsed)
-	}
-
-	// Add routing metadata to response
-	if resp.RouterMetadata == nil {
-		resp.RouterMetadata = metadata
-	}
-
-	s.writeChatResponse(w, r, resp)
 }
 
 // setRouterMetadataHeaders publishes the router's routing decision as
@@ -2130,58 +2108,11 @@ func (s *Server) streamChunks(ctx context.Context, enc streamEncoder, chunks <-c
 	return buf
 }
 
-// handleStreamingCompletion handles streaming chat completions
-func (s *Server) handleStreamingCompletion(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, provider providers.LLMProvider, metadata *types.RouterMetadata) {
-	chunks, err := provider.StreamCompletion(r.Context(), req)
-	if err != nil {
-		// Fall back to non-streaming if the provider doesn't support streaming.
-		// The client asked for SSE and is getting a single JSON body instead, so
-		// signal the mode change in a header rather than changing it silently.
-		s.logger.WithError(err).WithField("provider", metadata.Provider).Warn("Streaming not supported, falling back to non-streaming")
-		w.Header().Set("X-TAS-Stream-Fallback", "true")
-		s.handleNonStreamingCompletion(w, r, req, provider, metadata)
-		return
-	}
-
-	// AIQG: stamp the routing-layer retry metadata (drives the MVP
-	// Reliability score). For streaming the metadata is fixed at this
-	// point — the retry chain ran fully before StreamCompletion was
-	// invoked, so the AttemptCount + FallbackUsed are final.
-	if metadata != nil {
-		middleware.StampRetryMetadata(r.Context(), metadata.AttemptCount, metadata.FallbackUsed)
-	}
-
-	// Publish the routing decision as X-TAS-Router-* response headers instead
-	// of a synthetic first SSE chunk (which broke strict OpenAI SDK stream
-	// parsers). Must be set before WriteHeader.
-	setRouterMetadataHeaders(w, metadata)
-
-	// Set up SSE headers
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	// Stream chunks through the wire-format encoder selected by the request
-	// context (OpenAI `data:`/[DONE] SSE by default, native Anthropic
-	// named-event SSE for /v1/messages). Token-usage + finish_reason stamping
-	// stays here so both formats feed the AIQG event pipeline identically.
-	enc := s.newStreamEncoder(w, r, req)
-	buf := s.streamChunks(r.Context(), enc, chunks, metadata.Provider, metadata.Model)
-
-	// AIQG LLM-as-judge (§6.6) on the STREAMING path — previously impossible,
-	// because no response text survived the stream. Same sampling, exclusions
-	// and attribution as the non-streaming call site.
-	s.judge.maybeJudgeStream(r.Context(), w, req, buf)
-}
-
-// handleNonStreamingCompletionWithRetry handles non-streaming completions with retry/fallback
-func (s *Server) handleNonStreamingCompletionWithRetry(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) {
-	var resp *types.ChatResponse
-	var err error
-
-	// Perform actual completion with retry logic
-	resp, err = s.attemptCompletionWithRetryAndFallback(r.Context(), req, initialProvider, metadata)
+// handleNonStreamingCompletion serves a buffered completion. Execution —
+// retry, route-rule limits and failover chain, request fallback, affinity —
+// is execute's (fallback.go), shared with the streaming handler.
+func (s *Server) handleNonStreamingCompletion(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) {
+	resp, err := execute(s, r, req, initialProvider, metadata, s.bufferedAttempts())
 	if err != nil {
 		status, message := s.upstreamFailure(r, err, "Completion failed")
 		s.logger.WithError(err).
@@ -2283,9 +2214,16 @@ func (s *Server) handleNonStreamingCompletionWithRetry(w http.ResponseWriter, r 
 	// no request-specific routing info. No-op unless the lookup marked this a
 	// cacheable miss (PendingFromContext) and the produced response is itself
 	// cacheable (no tool calls).
-	s.maybeStoreInCache(r, resp)
-	// C4: index the response for future semantic hits (async, best-effort).
-	s.storeSemantic(r, resp)
+	//
+	// Not when a fallback served it: the cache key carries the ROUTED vendor
+	// and the requested model, so storing another provider's (or a chain
+	// tier's different model's) answer under it would serve that answer to
+	// every later request for the original target as if it came from there.
+	if !metadata.FallbackUsed {
+		s.maybeStoreInCache(r, resp)
+		// C4: index the response for future semantic hits (async, best-effort).
+		s.storeSemantic(r, resp)
+	}
 
 	// Add routing metadata to response
 	resp.RouterMetadata = metadata
@@ -2742,13 +2680,13 @@ func extractResponseContent(resp *types.ChatResponse) string {
 	return strings.Join(parts, "\n")
 }
 
-// handleStreamingCompletionWithRetry handles streaming completions with retry/fallback
-func (s *Server) handleStreamingCompletionWithRetry(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) {
-	// For streaming, we'll use the first successful provider (no mid-stream retry)
-	var chunks <-chan *types.ChatChunk
-	var err error
-
-	chunks, err = s.attemptStreamingWithFallback(r.Context(), req, initialProvider, metadata)
+// handleStreamingCompletion serves a streamed completion through the same
+// execute path as the buffered handler. Failover happens only before the first
+// byte reaches the client (see holdFirstChunk); once the SSE headers below are
+// written the provider is committed and a later failure is relayed as the
+// dialect's error event, never switched.
+func (s *Server) handleStreamingCompletion(w http.ResponseWriter, r *http.Request, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) {
+	chunks, err := execute(s, r, req, initialProvider, metadata, s.streamAttempts(s.canFailOver(r.Context(), req)))
 	if err != nil {
 		status, message := s.upstreamFailure(r, err, "Streaming failed")
 		s.logger.WithError(err).
@@ -2789,178 +2727,6 @@ func (s *Server) handleStreamingCompletionWithRetry(w http.ResponseWriter, r *ht
 	// because no response text survived the stream. Same sampling, exclusions
 	// and attribution as the non-streaming call site.
 	s.judge.maybeJudgeStream(r.Context(), w, req, buf)
-}
-
-// attemptCompletionWithRetryAndFallback performs completion with retry and fallback logic
-func (s *Server) attemptCompletionWithRetryAndFallback(ctx context.Context, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) (*types.ChatResponse, error) {
-	// Try initial provider with retries
-	resp, err := s.attemptCompletionWithRetry(ctx, req, initialProvider, metadata.Provider, req.RetryConfig)
-	if err == nil {
-		return resp, nil
-	}
-
-	// Add initial provider to failed list
-	metadata.FailedProviders = append(metadata.FailedProviders, metadata.Provider)
-
-	// Try fallback if configured
-	if req.FallbackConfig != nil && req.FallbackConfig.Enabled {
-		return s.attemptCompletionFallback(ctx, req, metadata)
-	}
-
-	return nil, err
-}
-
-// attemptStreamingWithFallback performs streaming with fallback (no mid-stream retry)
-func (s *Server) attemptStreamingWithFallback(ctx context.Context, req *types.ChatRequest, initialProvider providers.LLMProvider, metadata *types.RouterMetadata) (<-chan *types.ChatChunk, error) {
-	// Try initial provider
-	chunks, err := initialProvider.StreamCompletion(ctx, req)
-	if err == nil {
-		return chunks, nil
-	}
-
-	// Add initial provider to failed list
-	metadata.FailedProviders = append(metadata.FailedProviders, metadata.Provider)
-
-	// Try fallback if configured
-	if req.FallbackConfig != nil && req.FallbackConfig.Enabled {
-		return s.attemptStreamingFallback(ctx, req, metadata)
-	}
-
-	return nil, err
-}
-
-// attemptCompletionWithRetry performs completion with retry logic for a single provider
-func (s *Server) attemptCompletionWithRetry(ctx context.Context, req *types.ChatRequest, provider providers.LLMProvider, providerName string, retryConfig *types.RetryConfig) (*types.ChatResponse, error) {
-	maxAttempts := 1
-	if retryConfig != nil {
-		maxAttempts = retryConfig.MaxAttempts
-		if maxAttempts < 1 {
-			maxAttempts = 1
-		}
-	}
-
-	var lastError error
-
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		// Apply backoff delay for retries
-		if attempt > 1 && retryConfig != nil {
-			delay := s.calculateRetryDelay(retryConfig, attempt-1)
-			s.logger.WithFields(logrus.Fields{
-				"provider": providerName,
-				"attempt":  attempt,
-				"delay_ms": delay.Milliseconds(),
-			}).Debug("Retrying completion after backoff")
-
-			select {
-			case <-time.After(delay):
-				// Continue with retry
-			case <-ctx.Done():
-				return nil, fmt.Errorf("request cancelled during retry: %w", ctx.Err())
-			}
-		}
-
-		// Attempt completion
-		resp, err := provider.ChatCompletion(ctx, req)
-		s.router.RecordOutcome(ctx, providerName, req.Model, breaker.ClassifyError(err))
-		if err == nil {
-			return resp, nil
-		}
-
-		lastError = err
-		s.logger.WithFields(logrus.Fields{
-			"provider": providerName,
-			"attempt":  attempt,
-			"error":    err.Error(),
-		}).Warn("Completion attempt failed")
-
-		// Check if error is retryable
-		if retryConfig != nil && !s.isRetryableError(err, retryConfig) {
-			s.logger.WithField("provider", providerName).Debug("Error not retryable, stopping retries")
-			break
-		}
-	}
-
-	return nil, lastError
-}
-
-// attemptCompletionFallback tries fallback providers for completion
-func (s *Server) attemptCompletionFallback(ctx context.Context, req *types.ChatRequest, metadata *types.RouterMetadata) (*types.ChatResponse, error) {
-	// Get fallback providers from router (this would need to be implemented)
-	fallbackProviders := s.getFallbackProviders(req, metadata)
-	routed := metadata.Provider
-
-	for _, providerName := range fallbackProviders {
-		if contains(metadata.FailedProviders, providerName) {
-			continue
-		}
-
-		provider, exists := s.router.GetProvider(providerName)
-		if !exists {
-			continue
-		}
-
-		// Each provider gets its own key decision (Plan #23 R4): the routed
-		// provider's key is never sent to this one.
-		pctx, kd := s.keyForFallback(ctx, providerName)
-		if kd.refused {
-			s.skipFallbackBYOK(metadata, routed, providerName, fallbackPathRequest)
-			continue
-		}
-
-		s.logger.WithField("fallback_provider", providerName).Info("Trying fallback provider")
-
-		resp, err := s.attemptCompletionWithRetry(pctx, req, provider, providerName, req.RetryConfig)
-		if err == nil {
-			metadata.Provider = providerName
-			metadata.FallbackUsed = true
-			metadata.RoutingReason = append(metadata.RoutingReason, fmt.Sprintf("Fallback to %s", providerName))
-			recordFallbackServed(ctx, routed, providerName, "", fallbackPathRequest, metadata.FailedProviders, kd)
-			return resp, nil
-		}
-
-		metadata.FailedProviders = append(metadata.FailedProviders, providerName)
-	}
-
-	return nil, fmt.Errorf("all fallback providers failed")
-}
-
-// attemptStreamingFallback tries fallback providers for streaming
-func (s *Server) attemptStreamingFallback(ctx context.Context, req *types.ChatRequest, metadata *types.RouterMetadata) (<-chan *types.ChatChunk, error) {
-	fallbackProviders := s.getFallbackProviders(req, metadata)
-	routed := metadata.Provider
-
-	for _, providerName := range fallbackProviders {
-		if contains(metadata.FailedProviders, providerName) {
-			continue
-		}
-
-		provider, exists := s.router.GetProvider(providerName)
-		if !exists {
-			continue
-		}
-
-		// Each provider gets its own key decision (Plan #23 R4).
-		pctx, kd := s.keyForFallback(ctx, providerName)
-		if kd.refused {
-			s.skipFallbackBYOK(metadata, routed, providerName, fallbackPathRequest)
-			continue
-		}
-
-		s.logger.WithField("fallback_provider", providerName).Info("Trying fallback streaming provider")
-
-		chunks, err := provider.StreamCompletion(pctx, req)
-		if err == nil {
-			metadata.Provider = providerName
-			metadata.FallbackUsed = true
-			metadata.RoutingReason = append(metadata.RoutingReason, fmt.Sprintf("Fallback to %s", providerName))
-			recordFallbackServed(ctx, routed, providerName, "", fallbackPathRequest, metadata.FailedProviders, kd)
-			return chunks, nil
-		}
-
-		metadata.FailedProviders = append(metadata.FailedProviders, providerName)
-	}
-
-	return nil, fmt.Errorf("all streaming fallback providers failed")
 }
 
 // calculateRetryDelay calculates delay for retry attempts
@@ -3005,21 +2771,6 @@ func (s *Server) isRetryableError(err error, config *types.RetryConfig) bool {
 		}
 	}
 	return false
-}
-
-// getFallbackProviders gets list of fallback providers (placeholder)
-func (s *Server) getFallbackProviders(req *types.ChatRequest, metadata *types.RouterMetadata) []string {
-	// This is a simplified implementation
-	// In practice, this should use the router's fallback chain logic
-	providers := s.router.ListProviders()
-	var fallbacks []string
-
-	for _, provider := range providers {
-		if provider != metadata.Provider {
-			fallbacks = append(fallbacks, provider)
-		}
-	}
-	return fallbacks
 }
 
 // contains checks if slice contains value (utility function)

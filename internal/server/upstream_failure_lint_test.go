@@ -45,7 +45,10 @@ func TestUpstreamFailureIsUsedByEveryCompletionPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read server.go: %v", err)
 	}
-	const want = 3 // non-streaming, non-streaming-with-retry, streaming
+	// non-streaming and streaming. AIQG-134 deleted the third (the dead
+	// handleNonStreamingCompletion that carried the route-rule chain): both
+	// handlers now share execute (fallback.go).
+	const want = 2
 	if got := strings.Count(string(src), "s.upstreamFailure(r, err,"); got != want {
 		t.Errorf("found %d upstreamFailure call sites, want %d -- a completion path was "+
 			"added or removed; wire it (or update this count with the reason)", got, want)
