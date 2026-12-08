@@ -90,10 +90,18 @@ type RequestEvent struct {
 	ClientRequestID string    `json:"client_request_id,omitempty"`
 	Region          string    `json:"region,omitempty"`
 
-	// Routing (filled by router slice)
+	// Routing (filled by router slice). Vendor/Model name the call that
+	// SERVED; a fallback restamps them.
 	Vendor    string `json:"vendor,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Streaming bool   `json:"streaming"`
+
+	// What was asked for (AIQG-139): the request body's model, before any
+	// experiment override or fallback, and the provider routing chose for the
+	// first attempt. Differ from Vendor/Model exactly when something else
+	// served — which a same-provider chain hop otherwise erases.
+	RequestedModel  string `json:"requested_model,omitempty"`
+	RequestedVendor string `json:"requested_vendor,omitempty"`
 
 	// Mode
 	IsAIQGMode bool `json:"is_aiqg_mode"`
@@ -306,6 +314,26 @@ type ResponseEvent struct {
 	// a response served by its routed provider is byte-identical to before.
 	RoutedVendor string   `json:"routed_vendor,omitempty"`
 	FallbackFrom []string `json:"fallback_from,omitempty"`
+
+	// What was asked for (AIQG-139); same values as on the RequestEvent.
+	RequestedModel  string `json:"requested_model,omitempty"`
+	RequestedVendor string `json:"requested_vendor,omitempty"`
+
+	// FallbackHops lists every attempt that did NOT serve, in order, once a
+	// fallback was attempted — same-provider hops included, which
+	// RoutedVendor/FallbackFrom deliberately do not record (they mean "the
+	// vendor changed", and B4's vendor-switch feed reads them that way).
+	// Present on a failed request too, so an exhausted chain says how far it
+	// got. AIQG-139.
+	FallbackHops []FallbackHop `json:"fallback_hops,omitempty"`
+
+	// Routing-layer outcome (AIQG-139). AttemptCount/FallbackUsed have long
+	// driven the Reliability score but were never serialized; RoutingReason is
+	// the decision's own explanation (strategy reasoning, then one line per
+	// chain tier taken or skipped). All omitempty.
+	AttemptCount  int      `json:"attempt_count,omitempty"`
+	FallbackUsed  bool     `json:"fallback_used,omitempty"`
+	RoutingReason []string `json:"routing_reason,omitempty"`
 
 	// Streaming telemetry (from timing snapshot)
 	Streamed          bool `json:"streamed"`
@@ -641,3 +669,26 @@ type ExcludedCandidate struct {
 	Dimension string `json:"dimension"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+// FallbackHop is one attempt that did not serve the request (AIQG-139).
+type FallbackHop struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	// Outcome is HopFailed, HopSkippedLimit or HopSkippedBYOK.
+	Outcome string `json:"outcome"`
+	// Class is the failure class that moved routing on (vendor_error,
+	// rate_limited, context_overflow, timeout, ...). Empty when not classified.
+	Class string `json:"class,omitempty"`
+}
+
+// FallbackHop outcomes.
+const (
+	// HopFailed: the provider was called and the call failed.
+	HopFailed = "failed"
+	// HopSkippedLimit: not called — the request exceeds the model's context
+	// window (a pre-flight limit breach).
+	HopSkippedLimit = "skipped_limit"
+	// HopSkippedBYOK: not called — a BYOK-only tenant holds no stored key for
+	// the provider.
+	HopSkippedBYOK = "skipped_byok"
+)

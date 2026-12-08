@@ -425,12 +425,14 @@ func buildProvider(rp config.ResolvedProvider, logger *logrus.Logger) (providers
 			APIKey: rp.APIKey, BaseURL: rp.BaseURL, OrgID: rp.OrgID,
 			Models: rp.Models, Timeout: rp.Timeout,
 			Name: rp.Name, DisplayName: rp.DisplayName, Features: &features,
+			Configured: !rp.Legacy,
 		}, logger), nil
 	case providers.KindAnthropic:
 		return anthropic.NewAnthropicProvider(&anthropic.AnthropicConfig{
 			APIKey: rp.APIKey, BaseURL: rp.BaseURL,
 			Models: rp.Models, Timeout: rp.Timeout,
 			Name: rp.Name, DisplayName: rp.DisplayName, Features: &features,
+			Configured: !rp.Legacy,
 		}, logger), nil
 	}
 	return nil, fmt.Errorf("provider %q: unknown kind %q", rp.Name, rp.Kind)

@@ -69,9 +69,13 @@ func (s *Server) keyForFallback(ctx context.Context, vendor string) (context.Con
 	return s.resolveStoredKey(ctx, tenant, vendor)
 }
 
-// recordFallbackServed stamps the event and the metric once a provider other
-// than the routed one has served. from is the provider names that failed or
-// were skipped, in order.
+// recordFallbackServed stamps the event and the metric once a fallback has
+// served. from is the provider names that failed or were skipped, in order.
+//
+// A same-provider hop (a chain tier on the routed provider with another model)
+// restamps only the model and never counts on llm_router_provider_fallback_total:
+// that counter, like routed_vendor/fallback_from, means "the vendor changed".
+// The hop itself is on the event as fallback_hops (AIQG-139).
 func recordFallbackServed(ctx context.Context, routed, served, model, path string, from []string, d keyDecision) {
 	middleware.StampFallbackServed(ctx, served, model, from, d.source, d.credentialID)
 	if served == routed {

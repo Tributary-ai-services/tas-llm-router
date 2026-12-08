@@ -294,3 +294,27 @@ func BenchmarkOpenAIProvider_ConvertRequest(b *testing.B) {
 		_, _ = provider.convertToOpenAIRequest(req)
 	}
 }
+
+// AIQG-137: the built-in provider's card is unchanged; only a configured one
+// is derived from its entry.
+func TestGetCapabilities_BuiltInKeepsItsCardConfiguredDoesNot(t *testing.T) {
+	models := []types.ModelInfo{{Name: "qwen2.5:0.5b"}}
+	builtin := NewOpenAIProvider(&OpenAIConfig{APIKey: "k", Models: models}, logrus.New()).GetCapabilities()
+	if builtin.CostPer1KTokens.InputCostPer1K != 0.005 || !builtin.SupportsFunctions || builtin.OpenAISpecific == nil {
+		t.Errorf("built-in openai card changed: %+v", builtin)
+	}
+	configured := NewOpenAIProvider(&OpenAIConfig{
+		APIKey: "k", Name: "ollama", BaseURL: "http://ollama.invalid/v1", Models: models, Configured: true,
+	}, logrus.New()).GetCapabilities()
+	if configured.CostPer1KTokens.InputCostPer1K != 0 || configured.SupportsFunctions || configured.OpenAISpecific != nil {
+		t.Errorf("configured provider inherited OpenAI's card: %+v", configured)
+	}
+	// Config resolution marks a model with no declared price Unpriced; the
+	// provider is then unpriced rather than "$0".
+	unpriced := NewOpenAIProvider(&OpenAIConfig{
+		APIKey: "k", Name: "ollama", Models: []types.ModelInfo{{Name: "x", Unpriced: true}}, Configured: true,
+	}, logrus.New()).GetCapabilities()
+	if !unpriced.CostPer1KTokens.Unpriced {
+		t.Error("a model with no declared price must make the provider unpriced")
+	}
+}

@@ -103,6 +103,11 @@ type CostStructure struct {
 	InputCostPer1K  float64 `json:"input_cost_per_1k"`
 	OutputCostPer1K float64 `json:"output_cost_per_1k"`
 	Currency        string  `json:"currency"`
+	// Unpriced marks a provider-level price that is not known (AIQG-137): a
+	// configured provider with a model whose price was never declared. Zero
+	// rates alone are ambiguous (free vs. unknown). Omitted when false, so the
+	// built-in cards serialize exactly as before.
+	Unpriced bool `json:"unpriced,omitempty"`
 }
 
 // Provider-specific capabilities

@@ -175,6 +175,13 @@ type RoutingView struct {
 	RoutedVendor string
 	FallbackFrom []string
 
+	// AIQG-139: what was asked for, every hop that did not serve, and the
+	// routing decision's reasons.
+	RequestedModel  string
+	RequestedVendor string
+	FallbackHops    []FallbackHop
+	RoutingReason   []string
+
 	// Routing-layer retry signals from types.RouterMetadata. Drive
 	// the MVP Reliability score (a gateway-fulfillment proxy for
 	// the spec's pass@k). RetrySet=false means the routing layer
@@ -578,6 +585,8 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		Vendor:          routing.Vendor,
 		Model:           routing.Model,
 		Streaming:       streaming,
+		RequestedModel:  routing.RequestedModel,
+		RequestedVendor: routing.RequestedVendor,
 		IsAIQGMode:      true,
 		DryRun:          headers.DryRun,
 		TraceReturned:   headers.Trace,
@@ -794,6 +803,10 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		CredentialID:               routing.CredentialID,
 		RoutedVendor:               routing.RoutedVendor,
 		FallbackFrom:               routing.FallbackFrom,
+		RequestedModel:             routing.RequestedModel,
+		RequestedVendor:            routing.RequestedVendor,
+		FallbackHops:               routing.FallbackHops,
+		RoutingReason:              routing.RoutingReason,
 		Streamed:                   snap.ChunkCount > 0,
 		ChunkCount:                 snap.ChunkCount,
 		ContentChunkCount:          snap.ContentChunkCount,
@@ -824,6 +837,13 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		ResolvedPolicyBundle:       opts.ResolvedPolicyBundle,
 		AgentContext:               agentCtx,
 		SDLCTurnStart:              routing.SDLCTurnStart,
+	}
+	// Serialized only when the routing layer reported them (RetrySet), the
+	// same condition that gates the Reliability score: an unreported attempt
+	// count is absent, not a misleading 0 (AIQG-139).
+	if routing.RetrySet {
+		respEvent.AttemptCount = routing.AttemptCount
+		respEvent.FallbackUsed = routing.FallbackUsed
 	}
 
 	reqEnv := RequestEnvelope{

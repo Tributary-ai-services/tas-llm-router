@@ -17,6 +17,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/breaker"
+	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/events"
 )
 
 // Completion execution — the ONE path every completion route takes.
@@ -108,6 +109,13 @@ func execute[T any](
 ) (T, error) {
 	var zero T
 	ctx := r.Context()
+	// The decision's reasons go on the event however execution ends — a
+	// failed request is the one whose reasons matter most (AIQG-139).
+	defer func() {
+		if metadata != nil {
+			middleware.StampRoutingReason(ctx, metadata.RoutingReason)
+		}
+	}()
 	rules := s.routeRulesApply(ctx)
 	var chain *routing.Chain
 	if rules {
@@ -158,7 +166,7 @@ func execute[T any](
 	}
 	if requestFallback {
 		metadata.FailedProviders = append(metadata.FailedProviders, metadata.Provider)
-		return walkRequestFallback(s, r, req, metadata, a.withRetry)
+		return walkRequestFallback(s, r, req, metadata, err, a.withRetry)
 	}
 	return zero, err
 }
@@ -175,6 +183,20 @@ func (e errLimitBreach) Error() string {
 	return "context length exceeded: " + e.b.Error()
 }
 
+// stampHop records an attempt that did not serve on the event (AIQG-139). The
+// outcome is read off the error: a pre-flight limit breach was never sent.
+func stampHop(ctx context.Context, provider, model string, err error) {
+	outcome := events.HopFailed
+	var lb errLimitBreach
+	if errors.As(err, &lb) {
+		outcome = events.HopSkippedLimit
+	}
+	class, _ := breaker.ClassifyFailure(err)
+	middleware.StampFallbackHop(ctx, events.FallbackHop{
+		Provider: provider, Model: model, Outcome: outcome, Class: string(class),
+	})
+}
+
 // walkChain advances a route rule's failover chain after an initial failure.
 func walkChain[T any](
 	s *Server,
@@ -188,6 +210,9 @@ func walkChain[T any](
 	var zero T
 	ctx := r.Context()
 	routed := metadata.Provider
+	// The routed attempt becomes a hop only once a tier is actually taken: a
+	// chain that never engages is not a fallback.
+	routedHopPending := true
 	for pos := 1; ; pos++ {
 		if ctx.Err() != nil {
 			// The caller has gone. ClassifyFailure reads "context canceled" as
@@ -218,6 +243,14 @@ func walkChain[T any](
 		// Tier skips denied and unconfigured entries, so the walk resumes
 		// after the tier it actually returned.
 		pos = tier.Position
+
+		// Every hop is recorded, same-provider ones included: a chain moving
+		// openai/gpt-3.5-turbo to openai/gpt-4o-mini is not a vendor switch,
+		// but it is a fallback, and it used to leave no trace (AIQG-139).
+		if routedHopPending {
+			stampHop(ctx, routed, req.Model, err)
+			routedHopPending = false
+		}
 
 		s.logger.WithFields(logrus.Fields{
 			"from":     metadata.Provider,
@@ -250,6 +283,7 @@ func walkChain[T any](
 			metadata.RoutingReason = append(metadata.RoutingReason,
 				"skipped tier "+strconv.Itoa(tier.Position)+": "+b.Error())
 			err = errLimitBreach{b}
+			stampHop(ctx, tier.Provider, tier.Model, err)
 			continue
 		}
 		s.router.ApplyOutputCap(ctx, tier.Provider, tier.Model, req)
@@ -261,7 +295,14 @@ func walkChain[T any](
 		if kd.refused {
 			metadata.RoutingReason = append(metadata.RoutingReason,
 				"skipped tier "+strconv.Itoa(tier.Position)+": BYOK-only account with no stored "+tier.Provider+" key")
-			routermetrics.ObserveProviderFallback(routed, tier.Provider, fallbackPathChain, "skipped_byok")
+			if tier.Provider != routed {
+				// The counter is cross-provider; a same-provider tier is not a
+				// switch.
+				routermetrics.ObserveProviderFallback(routed, tier.Provider, fallbackPathChain, "skipped_byok")
+			}
+			middleware.StampFallbackHop(ctx, events.FallbackHop{
+				Provider: tier.Provider, Model: tier.Model, Outcome: events.HopSkippedBYOK,
+			})
 			// Keep the previous failure: the chain advances on ITS class.
 			continue
 		}
@@ -277,6 +318,7 @@ func walkChain[T any](
 			return out, nil
 		}
 		err = aerr
+		stampHop(ctx, tier.Provider, tier.Model, err)
 	}
 }
 
@@ -287,11 +329,21 @@ func walkRequestFallback[T any](
 	r *http.Request,
 	req *types.ChatRequest,
 	metadata *types.RouterMetadata,
+	routedErr error,
 	try attemptFn[T],
 ) (T, error) {
 	var zero T
 	ctx := r.Context()
 	routed := metadata.Provider
+	// The routed attempt becomes a hop once another provider is actually
+	// tried or skipped (AIQG-139). Request fallback keeps the caller's model.
+	engaged := false
+	engage := func() {
+		if !engaged {
+			stampHop(ctx, routed, req.Model, routedErr)
+			engaged = true
+		}
+	}
 	// Constraints bind every path, not only the rule's chain: a tenant that
 	// denies a vendor must never reach it because a caller asked for
 	// fallback. Read straight from the context, independent of the
@@ -316,8 +368,12 @@ func walkRequestFallback[T any](
 		// Each provider gets its own key decision (Plan #23 R4): the routed
 		// provider's key is never sent to this one.
 		pctx, kd := s.keyForFallback(ctx, name)
+		engage()
 		if kd.refused {
 			s.skipFallbackBYOK(metadata, routed, name, fallbackPathRequest)
+			middleware.StampFallbackHop(ctx, events.FallbackHop{
+				Provider: name, Model: req.Model, Outcome: events.HopSkippedBYOK,
+			})
 			continue
 		}
 
@@ -334,6 +390,7 @@ func walkRequestFallback[T any](
 		}
 
 		metadata.FailedProviders = append(metadata.FailedProviders, name)
+		stampHop(ctx, name, req.Model, err)
 	}
 
 	return zero, fmt.Errorf("all fallback providers failed")

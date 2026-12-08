@@ -114,6 +114,15 @@ func (e *LogEmitter) Emit(_ context.Context, req RequestEnvelope, resp ResponseE
 	if req.Data.PolicyBundle != "" {
 		reqFields["policy_bundle"] = req.Data.PolicyBundle
 	}
+	// What was asked for (AIQG-139): after a fallback, vendor/model above name
+	// the call that served, so without these the request line loses the model
+	// the caller sent.
+	if req.Data.RequestedModel != "" {
+		reqFields["requested_model"] = req.Data.RequestedModel
+	}
+	if req.Data.RequestedVendor != "" {
+		reqFields["requested_vendor"] = req.Data.RequestedVendor
+	}
 	e.Logger.WithFields(reqFields).Info("aiqg request event")
 
 	respFields := logrus.Fields{
@@ -164,6 +173,31 @@ func (e *LogEmitter) Emit(_ context.Context, req RequestEnvelope, resp ResponseE
 	if resp.Data.RoutedVendor != "" {
 		respFields["routed_vendor"] = resp.Data.RoutedVendor
 		respFields["fallback_from"] = strings.Join(resp.Data.FallbackFrom, ",")
+	}
+	// Every hop, same-provider ones included, plus what was asked for and the
+	// routing layer's own account (AIQG-139). A same-provider chain hop sets
+	// neither routed_vendor nor fallback_from (it is not a vendor switch), so
+	// before these it left nothing on the line but the served model. Lists are
+	// joined because LogQL's json parser does not extract arrays.
+	if resp.Data.RequestedModel != "" {
+		respFields["requested_model"] = resp.Data.RequestedModel
+	}
+	if resp.Data.RequestedVendor != "" {
+		respFields["requested_vendor"] = resp.Data.RequestedVendor
+	}
+	if len(resp.Data.FallbackHops) > 0 {
+		hops := make([]string, len(resp.Data.FallbackHops))
+		for i, h := range resp.Data.FallbackHops {
+			hops[i] = h.Provider + "/" + h.Model
+		}
+		respFields["fallback_hops"] = strings.Join(hops, ",")
+	}
+	if resp.Data.AttemptCount > 0 {
+		respFields["attempt_count"] = resp.Data.AttemptCount
+		respFields["fallback_used"] = resp.Data.FallbackUsed
+	}
+	if len(resp.Data.RoutingReason) > 0 {
+		respFields["routing_reason"] = strings.Join(resp.Data.RoutingReason, "; ")
 	}
 	// Experiment attribution (Phase D) — promote so dashboards/Loki can slice
 	// per-variant directly; empty (omitted) for traffic no experiment claimed.
