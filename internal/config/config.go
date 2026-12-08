@@ -16,6 +16,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/security"
 	"github.com/tributary-ai/llm-router-waf/internal/server"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
+	"github.com/tributary-ai/llm-router-waf/internal/workloadfx"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/tokens"
 )
 
@@ -151,6 +152,13 @@ type AIQGConfig struct {
 	// true AND its id is in Tenants.
 	SDLCTag AIQGSDLCTagConfig `yaml:"sdlc_tag"`
 
+	// WorkloadFeatures stamps data.workload_features (structural counts and
+	// called tool names, never text) on every response event, after the
+	// response is written (internal/workloadfx). ON by default: it changes
+	// nothing a request does, and without it no workload class has live
+	// evidence on Lab > Model selection.
+	WorkloadFeatures AIQGWorkloadFeaturesConfig `yaml:"workload_features"`
+
 	// ToolCallEvents emits com.tas.aiqg.tool_call.v1 (observed_by=gateway)
 	// for every tool call a response makes, and adds the offered toolset to
 	// the response event (Plan #22 T.5). Off by default. Needs the linkage
@@ -167,6 +175,17 @@ type AIQGConfig struct {
 type AIQGToolCallEventsConfig struct {
 	Enabled       bool          `yaml:"enabled"`
 	ResultTimeout time.Duration `yaml:"result_timeout"`
+}
+
+// AIQGWorkloadFeaturesConfig configures workload-feature stamping. Env:
+// AIQG_WORKLOAD_FEATURES_ENABLED (default true; "false" or "0" turns it off),
+// AIQG_WORKLOAD_FEATURES_BUDGET (Go duration, default 2ms),
+// AIQG_WORKLOAD_FEATURES_MAX_SCAN_BYTES (default 65536; negative = no scan).
+// Disabled rather than Enabled so the zero value is on.
+type AIQGWorkloadFeaturesConfig struct {
+	Disabled     bool          `yaml:"disabled"`
+	Budget       time.Duration `yaml:"budget"`
+	MaxScanBytes int           `yaml:"max_scan_bytes"`
 }
 
 // AIQGSDLCTagConfig configures SDLC mode A. Env: SDLC_TAG_ENABLED (global,
@@ -1445,6 +1464,20 @@ func (c *Config) loadFromEnv() {
 			c.AIQG.ToolCallEvents.ResultTimeout = d
 		}
 	}
+	// Workload features: on unless switched off; see AIQGWorkloadFeaturesConfig.
+	if v := os.Getenv("AIQG_WORKLOAD_FEATURES_ENABLED"); v != "" {
+		c.AIQG.WorkloadFeatures.Disabled = !(v == "true" || v == "1")
+	}
+	if v := os.Getenv("AIQG_WORKLOAD_FEATURES_BUDGET"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			c.AIQG.WorkloadFeatures.Budget = d
+		}
+	}
+	if v := os.Getenv("AIQG_WORKLOAD_FEATURES_MAX_SCAN_BYTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.AIQG.WorkloadFeatures.MaxScanBytes = n
+		}
+	}
 	// SDLC mode A. Both switches default off; see AIQGSDLCTagConfig.
 	if v := os.Getenv("SDLC_TAG_ENABLED"); v != "" {
 		c.AIQG.SDLCTag.Enabled = v == "true" || v == "1"
@@ -1775,6 +1808,11 @@ func (c *Config) ToAIQGServerConfig() *server.AIQGServerConfig {
 			Tenants:    c.AIQG.SDLCTag.Tenants,
 			Budget:     c.AIQG.SDLCTag.Budget,
 			MaxStrikes: c.AIQG.SDLCTag.MaxStrikes,
+		},
+		WorkloadFeatures: workloadfx.Config{
+			Disabled:     c.AIQG.WorkloadFeatures.Disabled,
+			Budget:       c.AIQG.WorkloadFeatures.Budget,
+			MaxScanBytes: c.AIQG.WorkloadFeatures.MaxScanBytes,
 		},
 		ToolCallEvents: server.AIQGToolCallEventsConfig{
 			Enabled:       c.AIQG.ToolCallEvents.Enabled,

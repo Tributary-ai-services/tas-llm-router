@@ -26,6 +26,8 @@ package events
 import (
 	"time"
 
+	workload "github.com/Tributary-ai-services/aether-shared/go-aiqg-workload"
+
 	"github.com/tributary-ai/llm-router-waf/internal/instrumentation"
 	"github.com/tributary-ai/llm-router-waf/pkg/clear"
 )
@@ -442,6 +444,16 @@ type ResponseEvent struct {
 	// AgentContext so the response stream (the one mode B reads) carries
 	// them. Same pointer, same nil rule.
 	SDLCTurnStart *SDLCTurnStart `json:"sdlc_turn_start,omitempty"`
+
+	// WorkloadFeatures is the settled structural feature vector of this
+	// request and its response (go-aiqg-workload EventFeatures, wire
+	// "ef-1"): counts, buckets, flags, ratios and called tool names, never
+	// text. Built in the deferred emit after the response is written
+	// (internal/workloadfx); aiqg-dashboard-be classifies the event into a
+	// workload class from it at read time (model-selection-lab.md §10a, D1).
+	// Nil when stamping is off or tripped, and on events from gateways that
+	// predate it; a reader counts those as not classified.
+	WorkloadFeatures *workload.EventFeatures `json:"workload_features,omitempty"`
 }
 
 // SDLCTurnStart is the inline (mode A) tag for a request that starts a human

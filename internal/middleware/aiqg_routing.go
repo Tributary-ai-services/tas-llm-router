@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/tributary-ai/llm-router-waf/internal/workloadfx"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/events"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/toolcalls"
 )
@@ -216,6 +217,12 @@ type Routing struct {
 
 	// SDLC mode A: turn-start flags (booleans, counts, a bucket; no text).
 	sdlcTurnStart *events.SDLCTurnStart
+
+	// workload features (D1): the request's structure, captured inline, and
+	// the tool names the response called. Read only by the deferred emit,
+	// through workloadInputs, so they stay out of RoutingSnapshot.
+	workloadCapture *workloadfx.Capture
+	calledToolNames []string
 }
 
 // NewRouting returns an empty Routing. Attach to ctx via WithRouting.
@@ -1400,4 +1407,44 @@ func StampTagFindings(ctx context.Context, tagCounts map[string]int) {
 	for k, v := range tagCounts {
 		r.tagFindings[k] += v
 	}
+}
+
+// StampWorkloadCapture records the request's structure for the deferred
+// workload-feature build. First write wins; nil (stamping off) is a no-op.
+func StampWorkloadCapture(ctx context.Context, c *workloadfx.Capture) {
+	if c == nil {
+		return
+	}
+	r := RoutingFromContext(ctx)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.workloadCapture == nil {
+		r.workloadCapture = c
+	}
+}
+
+// StampCalledToolNames records the names of the tool calls the response
+// made, streamed or not, whatever the tool-call tracker's switch. Append
+// semantics; no-op outside AIQG.
+func StampCalledToolNames(ctx context.Context, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	r := RoutingFromContext(ctx)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calledToolNames = append(r.calledToolNames, names...)
+}
+
+// workloadInputs returns what the deferred workload-feature build reads.
+func (r *Routing) workloadInputs() (*workloadfx.Capture, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.workloadCapture, append([]string(nil), r.calledToolNames...)
 }

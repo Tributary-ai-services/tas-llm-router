@@ -44,6 +44,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/tributary-ai/llm-router-waf/internal/instrumentation"
 	routermetrics "github.com/tributary-ai/llm-router-waf/internal/metrics"
+	"github.com/tributary-ai/llm-router-waf/internal/workloadfx"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/events"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/experiments"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/linkage"
@@ -120,6 +121,11 @@ type AIQGConfig struct {
 	// disables them. Observe never blocks: it queues for the tracker's own
 	// goroutines, so the request path pays nothing for the store or Kafka.
 	ToolCalls *toolcalls.Tracker
+
+	// WorkloadFeatures stamps data.workload_features on the response event
+	// in the deferred emit (internal/workloadfx). Nil disables it; the event
+	// then carries no workload_features.
+	WorkloadFeatures *workloadfx.Stamper
 }
 
 // NewAIQG returns the middleware constructor. The returned handler is a
@@ -405,6 +411,22 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 			ExperimentVariant:    expSnap.ExperimentVariant,
 			ReductionMeasurement: reductionMeasurement.getWait(reductionEmitWait),
 		})
+		// Workload features (model-selection-lab.md §10a, D1): the settled
+		// structural vector, built here because the response has been written
+		// and its usage, finish reason and tool calls are known. Fail-open:
+		// nil leaves the field off the event.
+		if cfg.WorkloadFeatures.Active() {
+			capture, called := routing.workloadInputs()
+			respEnv.Data.WorkloadFeatures = cfg.WorkloadFeatures.Build(capture, workloadfx.Response{
+				InputTokens:         expSnap.PromptTokens,
+				OutputTokens:        expSnap.CompletionTokens,
+				CacheReadTokens:     expSnap.CacheReadTokens,
+				CacheCreationTokens: expSnap.CacheCreationTokens,
+				FinishReason:        expSnap.FinishReason,
+				CalledTools:         called,
+				Retried:             expSnap.AttemptCount > 1,
+			})
+		}
 		if err := emitter.Emit(ctx, reqEnv, respEnv); err != nil {
 			cfg.Logger.WithError(err).Warn("AIQG event emission failed")
 		}

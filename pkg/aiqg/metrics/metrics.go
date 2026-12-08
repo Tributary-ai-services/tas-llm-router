@@ -473,6 +473,36 @@ var SDLCTagTripped = prometheus.NewGauge(
 	},
 )
 
+// WorkloadFeaturesTotal counts workload-feature builds (data.workload_features,
+// internal/workloadfx) by outcome: stamped, panic, over_budget. An over_budget
+// build is still stamped; the label records that it overran.
+var WorkloadFeaturesTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "aiqg_workload_features_total",
+		Help: "Workload feature builds on the deferred emit, by outcome.",
+	},
+	[]string{"outcome"},
+)
+
+// WorkloadFeaturesDurationSeconds is the build's wall time per event. It runs
+// after the response is written; the buckets bracket the 2 ms budget.
+var WorkloadFeaturesDurationSeconds = prometheus.NewHistogram(
+	prometheus.HistogramOpts{
+		Name:    "aiqg_workload_features_duration_seconds",
+		Help:    "Wall time of the workload feature build per response event.",
+		Buckets: []float64{0.00001, 0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.002, 0.005, 0.02},
+	},
+)
+
+// WorkloadFeaturesTripped is 1 when this pod's stamper has switched itself
+// off after repeated panics or overruns, until the pod restarts.
+var WorkloadFeaturesTripped = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Name: "aiqg_workload_features_tripped",
+		Help: "1 when workload feature stamping has switched itself off on this pod.",
+	},
+)
+
 func init() {
 	Registry.MustRegister(
 		EventsEmittedTotal,
@@ -501,6 +531,9 @@ func init() {
 		SDLCTagTotal,
 		SDLCTagDurationSeconds,
 		SDLCTagTripped,
+		WorkloadFeaturesTotal,
+		WorkloadFeaturesDurationSeconds,
+		WorkloadFeaturesTripped,
 	)
 	seed()
 }

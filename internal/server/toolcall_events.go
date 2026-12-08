@@ -190,3 +190,32 @@ func (st *streamToolCalls) add(tc types.ToolCall) {
 	st.index[tc.ID] = len(st.calls)
 	st.calls = append(st.calls, toolcalls.Call{ID: tc.ID, Name: tc.Function.Name})
 }
+
+// names returns the called tool names in call order (a name called twice
+// appears twice). Calls whose name never arrived are skipped.
+func (st *streamToolCalls) names() []string {
+	var out []string
+	for _, c := range st.calls {
+		if c.Name != "" {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+// calledToolNames returns the names of the tool calls a non-streamed
+// response made, in order, for the workload features.
+func calledToolNames(resp *types.ChatResponse) []string {
+	if resp == nil {
+		return nil
+	}
+	var out []string
+	for _, ch := range resp.Choices {
+		for _, tc := range ch.Message.ToolCalls {
+			if tc.Function.Name != "" {
+				out = append(out, tc.Function.Name)
+			}
+		}
+	}
+	return out
+}

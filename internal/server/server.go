@@ -33,6 +33,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 	"github.com/tributary-ai/llm-router-waf/internal/upstreamkey"
 	"github.com/tributary-ai/llm-router-waf/internal/workflow"
+	"github.com/tributary-ai/llm-router-waf/internal/workloadfx"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/affinity"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/breaker"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/cacheconfig"
@@ -111,6 +112,9 @@ type Server struct {
 
 	// sdlcTagger is SDLC mode A. Nil when off, which is the default.
 	sdlcTagger *sdlctag.Tagger
+	// workloadFX stamps workload features on the response event. Nil when
+	// AIQG is off or AIQG_WORKLOAD_FEATURES_ENABLED=false.
+	workloadFX *workloadfx.Stamper
 
 	// toolCalls emits gateway tool_call.v1 events (Plan #22 T.5). Nil when
 	// off, which is the default; every extraction is skipped then.
@@ -330,6 +334,10 @@ type AIQGServerConfig struct {
 	// SDLCTag is SDLC mode A, inline turn-start tagging. Off unless enabled
 	// globally and for the request's tenant (see sdlctag.Config).
 	SDLCTag sdlctag.Config `yaml:"sdlc_tag"`
+
+	// WorkloadFeatures stamps data.workload_features on response events
+	// (internal/workloadfx). The zero value is ON.
+	WorkloadFeatures workloadfx.Config `yaml:"workload_features"`
 
 	// ToolCallEvents: gateway tool-call events (Plan #22 T.5). Off by default.
 	ToolCallEvents AIQGToolCallEventsConfig `yaml:"tool_call_events"`
@@ -642,6 +650,12 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 			}).Warn("SDLC mode A inline tagging ENABLED (tag-only: flags, no text, no turn act)")
 		}
 
+		// Workload features (D1): on unless switched off. Built after the
+		// response is written, so it adds nothing to a request's latency.
+		server.workloadFX = workloadfx.New(config.AIQG.WorkloadFeatures, logger)
+		logger.WithField("enabled", server.workloadFX != nil).
+			Info("AIQG workload features on response events (data.workload_features)")
+
 		// C1 exact-match response cache (docs/AIQG-CACHING.md). Prefers the
 		// shared Redis (correct across replicas); falls back to a per-pod
 		// in-memory cache when Redis isn't configured, so a single-replica dev
@@ -892,17 +906,18 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 		}
 
 		server.aiqgMiddleware = middleware.NewAIQG(middleware.AIQGConfig{
-			Strict:         config.AIQG.Strict,
-			Logger:         logger,
-			Emitter:        server.aiqgEmitter,
-			Region:         config.AIQG.Region,
-			IPCaptureMode:  config.AIQG.IPCaptureMode,
-			Resolver:       resolver,
-			PolicyResolver: policyResolver,
-			Linkage:        linkageStore,
-			PromptCache:    cacheProbe,
-			Experiments:    experimentResolver,
-			ToolCalls:      server.toolCalls,
+			Strict:           config.AIQG.Strict,
+			Logger:           logger,
+			Emitter:          server.aiqgEmitter,
+			Region:           config.AIQG.Region,
+			IPCaptureMode:    config.AIQG.IPCaptureMode,
+			Resolver:         resolver,
+			PolicyResolver:   policyResolver,
+			Linkage:          linkageStore,
+			PromptCache:      cacheProbe,
+			Experiments:      experimentResolver,
+			ToolCalls:        server.toolCalls,
+			WorkloadFeatures: server.workloadFX,
 		})
 		logger.WithFields(logrus.Fields{
 			"strict":           config.AIQG.Strict,
@@ -1333,6 +1348,12 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 	if s.sdlcTagger != nil && middleware.RoutingFromContext(r.Context()) != nil {
 		middleware.StampSDLCTurnStart(r.Context(),
 			s.sdlcTagger.Tag(middleware.ResolvedTenantFromContext(r.Context()), req.Messages))
+	}
+	// AIQG (workload features, D1): the request's structure for the
+	// deferred build — message headers and tool names, no text copied. The
+	// vector itself is computed in the middleware's deferred emit.
+	if s.workloadFX != nil && middleware.RoutingFromContext(r.Context()) != nil {
+		middleware.StampWorkloadCapture(r.Context(), s.workloadFX.Capture(&req))
 	}
 	// AIQG (prompt-cache probe, P0 — docs/AIQG-PROMPT-CACHE-CONTROL.md §9):
 	// hash of the tools+system span a vendor cache breakpoint would cover, so
@@ -2047,10 +2068,10 @@ func (s *Server) streamChunks(ctx context.Context, enc streamEncoder, chunks <-c
 				if len(c.Delta.ToolCalls) > 0 || len(c.Delta.Reasoning) > 0 {
 					sawContent = true
 				}
-				if s.toolCalls != nil {
-					for _, tc := range c.Delta.ToolCalls {
-						madeCalls.add(tc)
-					}
+				// Assembled whatever the tracker's switch: the workload
+				// features read the called names too. Ids and names only.
+				for _, tc := range c.Delta.ToolCalls {
+					madeCalls.add(tc)
 				}
 			}
 		}
@@ -2069,7 +2090,10 @@ func (s *Server) streamChunks(ctx context.Context, enc streamEncoder, chunks <-c
 		enc.done()
 		// AIQG (Plan #22 T.5): the calls this stream made. A failed stream
 		// made none the client could act on.
-		middleware.StampToolCallsMade(ctx, madeCalls.calls)
+		if s.toolCalls != nil {
+			middleware.StampToolCallsMade(ctx, madeCalls.calls)
+		}
+		middleware.StampCalledToolNames(ctx, madeCalls.names())
 	}
 	// A stream that ended CLEANLY having produced nothing is a failure, and
 	// until now it was recorded as a success (AIQG-56). Measured on real
@@ -2199,6 +2223,7 @@ func (s *Server) handleNonStreamingCompletion(w http.ResponseWriter, r *http.Req
 		// request echoing them links back to this step.
 		middleware.StampServedToolCalls(r.Context(), servedToolCallIDs(resp))
 		s.stampToolCallsMade(r.Context(), resp)
+		middleware.StampCalledToolNames(r.Context(), calledToolNames(resp))
 		// AIQG (prefix-chaining tier): hash of the conversation state this
 		// response leaves, so a later request re-sending it as prefix links
 		// to this turn's conversation.
