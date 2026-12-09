@@ -1082,6 +1082,9 @@ func (s *Server) setupRoutes() *mux.Router {
 	api.HandleFunc("/health", s.handleHealthCheck).Methods("GET")
 	api.HandleFunc("/health/{name}", s.handleProviderHealth).Methods("GET")
 	api.HandleFunc("/capabilities", s.handleCapabilities).Methods("GET")
+	// Versioned price list (model-fit.md §4.6, BE-9). Unwrapped like
+	// /capabilities: provider metadata, read in-cluster by the dashboard.
+	api.HandleFunc("/pricing", s.handlePricing).Methods("GET")
 	// Provider-fleet breaker state, for the operator health panel.
 	api.HandleFunc("/breaker", s.handleBreakerStatus).Methods("GET")
 	api.HandleFunc("/routing/decision", s.handleRoutingDecision).Methods("POST")

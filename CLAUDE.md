@@ -126,6 +126,7 @@ The customer-facing ingress authenticates on the **gateway token** (`tas_qg_live
 - `GET /metrics` - Prometheus metrics endpoint
 - `GET /v1/providers` - Registered provider names, plus `details: [{name, kind, display_name, base_url}]` (Plan #23 R4; base_url has userinfo/query stripped). aiqg-dashboard-be reads it to validate provider names and probe BYOK keys
 - `GET /v1/capabilities` - Per-provider capability matrix
+- `GET /v1/pricing` - Versioned price list (model-fit.md §4.6, BE-9): `{object:"price_list", version, currency:"USD", unit:"per_1k_tokens", table_version, generated_at, models:[{provider, model, status: priced|free|unpriced, input_per_1k, output_per_1k, cache_read_per_1k?, cache_write_per_1k?, cache_write_1h_per_1k?}]}`. Rows are the served catalogue priced by the accounting's merged table (`clear.LookupPricing`: PROVIDERS_FILE/`providers.list` entries first, in-binary table second), so a declared 0/0 (Ollama) is `free`. `unpriced` rows carry `null` rates, never 0. `version` = `pl-` + first 16 hex of SHA-256 over a canonical sorted rendering of every row and the currency: identical across replicas and restarts, changes on any rate/model change; `generated_at`/`table_version` are not hashed. Also sent as the `ETag`. Cache rates only on the first-party `anthropic` provider. Not on the public Exact-path allowlist; aiqg-dashboard-be reads it in-cluster to stamp `pricing_version` on Lab ▸ Model selection
 
 ## Integration Points
 
