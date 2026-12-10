@@ -117,7 +117,10 @@ data:
   # the traffic we most need scored. o3 is the first measured judge that can
   # score it. Costs $0.70 per 150 judgements against haiku's $0.38.
   AIQG_JUDGE_MODEL: "o3"
-  AIQG_JUDGE_SAMPLE_PCT: "20"
+  # TEMPORARY 100% for the EV Motors demo window (John, 2026-12-09): judge
+  # every eligible answer so judged-quality minimums clear. REVERT to "20"
+  # after Fri 2026-12-18 (AIQG-142). ~$1.10/day at the demo mix.
+  AIQG_JUDGE_SAMPLE_PCT: "100"
   # Pairwise shadow-eval (§6.3): % of CONTROL-arm experiment samples to replay
   # through each variant offline + judge head-to-head. ~2× cost per shadow
   # sample, so opt-in (0 = off). Raise per-experiment when a paired quality
