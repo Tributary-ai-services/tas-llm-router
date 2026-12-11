@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -57,7 +58,21 @@ func TestBreakerTripAndSkipReachTheEvent(t *testing.T) {
 		t.Errorf("llm_router_breaker_transitions_total moved by %v, want 1", got)
 	}
 
-	// Request 2: routing refuses primary before any attempt. Same wiring as
+	// Let one health pass run: it is what marks the providers probed and
+	// refreshes the ejection cache candidate filtering reads. Without waiting
+	// for it, Route's own lazy health check races the selection.
+	hctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	rig.s.router.StartHealthChecks(hctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for rig.s.router.ProviderHealthy(hctx, "primary") || !rig.s.router.ProviderHealthy(hctx, "backup") {
+		if time.Now().After(deadline) {
+			t.Fatal("health pass never saw primary ejected and backup healthy")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+		// Request 2: routing refuses primary before any attempt. Same wiring as
 	// handleChatCompletion: a skip log on the context, stamped at the end.
 	ctx2, rt2 := ruleCtx(nil, resilience.Limits{})
 	ctx2 = routing.WithBreakerSkips(ctx2)
