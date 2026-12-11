@@ -46,7 +46,9 @@ type Variant struct {
 //
 // The stored JSON shape is unchanged (url_path, source_app, model,
 // workflow_type); the shared type additionally accepts vendor and
-// customer_header_match, which the experiment loader simply never populates.
+// customer_header_match, which the experiment loader simply never populates,
+// and labels, which it does: ReqAttrs.Labels carries the request's parsed
+// TAS-Labels, so a cohort can select a locale group (matcher.GatewayCohort).
 //
 // url_path is now RE2. Stored cohorts were migrated with QuoteMeta so their
 // previous substring behaviour is preserved exactly.
@@ -92,7 +94,48 @@ type Experiment struct {
 	Variants   []Variant  `json:"variants"`
 	StartsAt   *time.Time `json:"starts_at,omitempty"`
 	EndsAt     *time.Time `json:"ends_at,omitempty"`
+
+	// cohortErr is set when the stored cohort did not decode strictly (an
+	// unknown field, or a known field of the wrong type). Such an experiment
+	// claims NO request. See UnmarshalJSON.
+	cohortErr error
 }
+
+// UnmarshalJSON decodes the cohort strictly, through matcher.Parse, and marks
+// an experiment whose cohort does not decode as claiming nothing.
+//
+// Default decoding drops a field it does not know. For a cohort that is the
+// worst possible failure: a gateway older than the dashboard that wrote the
+// cohort would read {"labels": {...}} as {} and claim EVERY request of the
+// tenant for an experiment meant for one locale group. A cohort this gateway
+// cannot fully read is therefore inert, never universal, the matcher's own
+// fail-closed contract. The rest of the payload still decodes, so one bad
+// cohort does not take the tenant's other experiments down with it.
+func (e *Experiment) UnmarshalJSON(b []byte) error {
+	type plain Experiment
+	var aux struct {
+		plain
+		Cohort json.RawMessage `json:"cohort"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*e = Experiment(aux.plain)
+	c, err := matcher.Parse(aux.Cohort)
+	if err == nil {
+		err = c.Validate()
+	}
+	if err != nil {
+		e.Cohort = Cohort{}
+		e.cohortErr = err
+		return nil
+	}
+	e.Cohort = c
+	return nil
+}
+
+// CohortError is the reason this experiment's cohort was not usable, or nil.
+func (e Experiment) CohortError() error { return e.cohortErr }
 
 // Identity is the sticky-key ladder for a request. RequestID is the always-
 // present random fallback (so an un-instrumented caller still gets a clean,
@@ -112,11 +155,15 @@ type ReqAttrs struct {
 	Model        string
 	WorkflowType string
 	Path         string
+	// Labels are the request's validated TAS-Labels (nil when none were
+	// sent). A malformed header is a 400 before routing, so a request that
+	// reaches the resolver carries either valid labels or none.
+	Labels map[string]string
 }
 
 // toMatcherAttrs adapts the gateway's request attributes to the shared
 // evaluator. Vendor and Headers are deliberately left empty: the experiment
-// resolver does not receive them, and matcher.GatewayResolve records that so a
+// resolver does not receive them, and matcher.GatewayCohort records that so a
 // cohort constraining them is rejected at write time rather than failing
 // silently here.
 func (a ReqAttrs) toMatcherAttrs() matcher.Attrs {
@@ -125,6 +172,7 @@ func (a ReqAttrs) toMatcherAttrs() matcher.Attrs {
 		Model:        a.Model,
 		WorkflowType: a.WorkflowType,
 		Path:         a.Path,
+		Labels:       a.Labels,
 	}
 }
 
@@ -288,6 +336,9 @@ func (r *Resolver) Resolve(ctx context.Context, tenantID string, id Identity, at
 		}
 		if !e.withinSchedule(now) {
 			continue
+		}
+		if e.cohortErr != nil {
+			continue // a cohort this gateway cannot read claims nothing
 		}
 		if !e.Cohort.Matches(attrs.toMatcherAttrs()) {
 			continue
