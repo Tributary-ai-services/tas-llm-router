@@ -349,6 +349,7 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 			tenantID:  resolvedToken.TenantID,
 			id:        experimentIdentity(parsed, resolvedToken, r, respEventID),
 			sourceApp: experimentSourceApp(parsed, resolvedToken),
+			labels:    copyStringMap(parsed.Labels),
 		})
 	}
 
@@ -693,6 +694,9 @@ type experimentResolveCtx struct {
 	tenantID  string
 	id        experiments.Identity
 	sourceApp string
+	// labels are the request's parsed TAS-Labels, for cohorts that select
+	// on them (a locale group). nil when the caller sent none.
+	labels map[string]string
 }
 
 type experimentCtxKey struct{}
@@ -717,6 +721,7 @@ func ResolveExperimentForRouting(ctx context.Context, model, workflowType, path 
 		Model:        model,
 		WorkflowType: workflowType,
 		Path:         path,
+		Labels:       ec.labels,
 	}
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -1505,4 +1510,17 @@ func WithResolvedRoutingForTest(ctx context.Context, res policy.Resolution) cont
 	h := &bundleResolutionHolder{}
 	h.set(res)
 	return context.WithValue(ctx, bundleResolutionCtxKey{}, h)
+}
+
+// copyStringMap is a shallow copy, nil for nil, so the experiment context does
+// not alias the parsed headers another goroutine may read.
+func copyStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

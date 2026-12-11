@@ -84,8 +84,25 @@ Assignment.mode    — gateway_applied (gateway applies the override) OR
                      `TAS-Experiment-Variant: <key>`; gateway only attributes/measures)
 Cohort             — route-rule-style matchers + workflow_type (Phase-2 matcher
                      that Experiments needs from day one): url_path, source_app[],
-                     model[], workflow_type[], customer_header
+                     model[], workflow_type[], customer_header, labels{key:[values]}
 ```
+
+**`labels` (2026-12-11).** A cohort may select on the caller's `TAS-Labels`:
+`{"labels": {"locale": ["fr-CA", "es-US", "en-CA"]}}` (OR within a key, AND
+across keys; a request without the key never matches). The key `locale` (or
+`target_locale`) means the request's one effective locale, `target_locale`
+first, compared case-insensitively with `_` read as `-`. The gateway passes the
+parsed labels from `ParseHeaders` into the matcher
+(`internal/middleware/aiqg.go` `experimentResolveCtx.labels`). A locale group
+is stored as its explicit member locales, resolved by aiqg-dashboard-be when
+the experiment is created. Route rules still cannot select on labels: the
+policy resolver never receives them (`matcher.GatewayResolve.Labels` is false;
+cohorts use `matcher.GatewayCohort`).
+
+A cohort is decoded **strictly**: one with a field this gateway does not know,
+or a malformed one, claims no request (`Experiment.UnmarshalJSON`). Default
+decoding used to drop the unknown field, which would have turned a cohort for
+one locale group into one that claims every request of the tenant.
 
 A request is **eligible** if it matches the cohort AND the experiment is
 `running` AND within `schedule`. Eligible requests are assigned to exactly

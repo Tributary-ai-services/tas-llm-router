@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	matcher "github.com/Tributary-ai-services/aether-shared/go-aiqg-matcher"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -219,4 +221,92 @@ func itoa(n int) string {
 		b = append([]byte{'-'}, b...)
 	}
 	return string(b)
+}
+
+// ─── labels cohorts (locale groups) ─────────────────────────────────────────
+
+func localeCohortExp(t *testing.T, raw string) Experiment {
+	t.Helper()
+	var e Experiment
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return e
+}
+
+const localeExpJSON = `{"id":"loc","tenant_id":"t1","status":"dry_run",
+ "cohort":{"labels":{"locale":["de-DE","fr-CA"]}},
+ "assignment":{"key_source":"request"},
+ "guardrails":{"max_traffic_pct":100,"shadow_eval_pct":100},
+ "variants":[{"key":"control","weight":100},{"key":"candidate","weight":0,"override":{"model":"claude-haiku-4-5"}}]}`
+
+func TestResolver_LabelsCohortSelectsLocale(t *testing.T) {
+	e := localeCohortExp(t, localeExpJSON)
+	if e.CohortError() != nil {
+		t.Fatalf("valid labels cohort rejected: %v", e.CohortError())
+	}
+	r := NewResolver(&fakeLoader{exps: []Experiment{e}}, time.Minute)
+	ctx := context.Background()
+	in := r.Resolve(ctx, "t1", Identity{RequestID: "r1"}, ReqAttrs{Labels: map[string]string{"locale": "de-DE"}})
+	if in == nil || in.ExperimentID != "loc" || in.Variant != "control" {
+		t.Fatalf("locale=de-DE should land in the cohort's control arm, got %+v", in)
+	}
+	if in.Apply {
+		t.Fatal("dry_run must not apply")
+	}
+	if d := r.Resolve(ctx, "t1", Identity{RequestID: "r2"}, ReqAttrs{}); d != nil {
+		t.Fatalf("a request without labels must not land in a labels cohort, got %+v", d)
+	}
+	if d := r.Resolve(ctx, "t1", Identity{RequestID: "r3"}, ReqAttrs{Labels: map[string]string{"locale": "ko-US"}}); d != nil {
+		t.Fatalf("a locale outside the group must not land, got %+v", d)
+	}
+	if d := r.Resolve(ctx, "t1", Identity{RequestID: "r4"}, ReqAttrs{Labels: map[string]string{"target_locale": "fr_ca"}}); d == nil {
+		t.Fatal("target_locale=fr_ca is fr-CA and should land")
+	}
+}
+
+// A cohort this gateway cannot decode strictly must claim nothing. Before
+// this, default decoding dropped an unknown field and an older gateway would
+// have read a labels cohort as {} and claimed every request.
+func TestExperiment_UnreadableCohortClaimsNothing(t *testing.T) {
+	for name, cohort := range map[string]string{
+		"unknown field":       `{"locale_group":"high"}`,
+		"wrong type":          `{"labels":{"locale":"de-DE"}}`,
+		"invalid labels":      `{"labels":{"locale":[]}}`,
+		"malformed url regex": `{"url_path":"("}`,
+	} {
+		raw := `{"id":"x","tenant_id":"t1","status":"running","cohort":` + cohort +
+			`,"variants":[{"key":"control","weight":50},{"key":"v","weight":50}]}`
+		e := localeCohortExp(t, raw)
+		if e.CohortError() == nil {
+			t.Fatalf("%s: expected a cohort error", name)
+		}
+		if e.ID != "x" || len(e.Variants) != 2 {
+			t.Fatalf("%s: the rest of the experiment must still decode: %+v", name, e)
+		}
+		r := NewResolver(&fakeLoader{exps: []Experiment{e}}, time.Minute)
+		if d := r.Resolve(context.Background(), "t1", Identity{RequestID: "r"}, ReqAttrs{Labels: map[string]string{"locale": "de-DE"}}); d != nil {
+			t.Fatalf("%s: an unreadable cohort claimed a request: %+v", name, d)
+		}
+	}
+	// An absent or null cohort is still the documented match-all.
+	e := localeCohortExp(t, `{"id":"y","status":"running","variants":[{"key":"control","weight":100}]}`)
+	if e.CohortError() != nil || !e.Cohort.IsEmpty() {
+		t.Fatalf("absent cohort must decode to match-all, err=%v", e.CohortError())
+	}
+}
+
+// The HTTP loader goes through the same decoder.
+func TestHTTPLoader_DecodesLabelsCohort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"experiments":[` + localeExpJSON + `]}`))
+	}))
+	defer srv.Close()
+	exps, err := NewHTTPLoader(srv.URL, "x").ActiveForTenant(context.Background(), "t1")
+	if err != nil || len(exps) != 1 {
+		t.Fatalf("load: %v %d", err, len(exps))
+	}
+	if got := exps[0].Cohort.Labels["locale"]; len(got) != 2 {
+		t.Fatalf("labels lost in transit: %+v", exps[0].Cohort)
+	}
 }
