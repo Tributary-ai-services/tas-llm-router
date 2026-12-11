@@ -255,7 +255,11 @@ type Store interface {
 	// (false, Open) until that probe reports back.
 	Admit(ctx context.Context, target string, cfg Config) (bool, State, error)
 	// Record accounts a completed attempt and trips or restores the breaker.
-	Record(ctx context.Context, target string, outcome Outcome, cfg Config) error
+	// It reports the transition this outcome caused — opened or closed — or
+	// the zero Transition when the state did not change. Exactly one caller
+	// fleet-wide is told about a given trip, so the record of it is written
+	// once rather than once per replica that saw the failure.
+	Record(ctx context.Context, target string, outcome Outcome, cfg Config) (Transition, error)
 	// AllowRetry reports whether a retry fits within the budget, and consumes
 	// budget when it does.
 	AllowRetry(ctx context.Context, target string, cfg Config) (bool, error)
@@ -264,6 +268,32 @@ type Store interface {
 	// Targets lists targets with known state, for the health panel.
 	Targets(ctx context.Context) ([]string, error)
 }
+
+// Transition is a breaker opening or closing, reported by the Record call that
+// caused it.
+//
+// Only the two transitions an operator acts on are reported: Open (ejected) and
+// Closed (restored). Open → HalfOpen is not: it happens inside Admit when the
+// ejection elapses, sends nothing anywhere, and the probe it admits resolves
+// into one of the two reported transitions a moment later. A half-open target
+// that sees no traffic at all expires back to Closed without any Record call
+// (RedisStore's :pending TTL) and so without a reported transition; the next
+// request simply stops being skipped.
+type Transition struct {
+	Target string
+	From   State
+	To     State
+	// Reason is the breaker's own text ("5 consecutive server errors"). Never
+	// request content: nothing that reaches the breaker carries any.
+	Reason string
+	At     time.Time
+	// EjectedUntil is set when To is Open.
+	EjectedUntil time.Time
+}
+
+// Changed reports whether this is a real transition rather than the zero
+// value Record returns when nothing changed.
+func (t Transition) Changed() bool { return t.To != "" }
 
 // Breaker wraps a Store with configuration and target naming.
 type Breaker struct {
@@ -313,12 +343,18 @@ func (b *Breaker) Admit(ctx context.Context, target string) (bool, State) {
 	return ok, st
 }
 
-// Record accounts an attempt's outcome.
-func (b *Breaker) Record(ctx context.Context, target string, outcome Outcome) {
+// Record accounts an attempt's outcome and reports the transition it caused,
+// if any (see Transition). A store error reads as "no transition": the breaker
+// fails open, and so does the record of it.
+func (b *Breaker) Record(ctx context.Context, target string, outcome Outcome) Transition {
 	if !b.Enabled() {
-		return
+		return Transition{}
 	}
-	_ = b.store.Record(ctx, target, outcome, b.cfg) // fail open
+	t, err := b.store.Record(ctx, target, outcome, b.cfg)
+	if err != nil {
+		return Transition{}
+	}
+	return t
 }
 
 // AllowRetry reports whether a retry fits the budget.

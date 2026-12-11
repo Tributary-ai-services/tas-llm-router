@@ -109,7 +109,7 @@ func (r *RedisStore) Admit(ctx context.Context, target string, cfg Config) (bool
 	return true, HalfOpen, nil
 }
 
-func (r *RedisStore) Record(ctx context.Context, target string, outcome Outcome, cfg Config) error {
+func (r *RedisStore) Record(ctx context.Context, target string, outcome Outcome, cfg Config) (Transition, error) {
 	r.touchTarget(ctx, target)
 
 	// Half-open resolution takes precedence: a probe result is decisive on
@@ -119,10 +119,11 @@ func (r *RedisStore) Record(ctx context.Context, target string, outcome Outcome,
 		open, _ := r.rdb.Exists(ctx, r.k(target, "open")).Result()
 		if open == 0 {
 			// We are past the ejection window, so this outcome IS the probe.
+			var t Transition
 			if outcome.countsTowardEjection() {
-				r.trip(ctx, target, "half-open probe failed; ejected again", cfg)
+				t = r.trip(ctx, target, HalfOpen, "half-open probe failed; ejected again", cfg)
 			} else if outcome == Success {
-				r.restore(ctx, target)
+				t = r.restore(ctx, target)
 			}
 			// A 429 or client error during half-open resolves nothing: it is
 			// not evidence either way, so release the slot and let the next
@@ -130,14 +131,14 @@ func (r *RedisStore) Record(ctx context.Context, target string, outcome Outcome,
 			if outcome == RateLimited || outcome == ClientError {
 				r.rdb.Del(ctx, r.k(target, "probe"))
 			}
-			return nil
+			return t, nil
 		}
 	}
 
 	isErr := outcome.countsTowardEjection()
 	if outcome != Success && !isErr {
 		// Neither evidence for nor against the provider — see MemoryStore.
-		return nil
+		return Transition{}, nil
 	}
 
 	pipe := r.rdb.Pipeline()
@@ -153,43 +154,68 @@ func (r *RedisStore) Record(ctx context.Context, target string, outcome Outcome,
 		pipe.Del(ctx, r.k(target, "cons"))
 	}
 	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-		return nil // fail open
+		return Transition{}, nil // fail open
 	}
 
 	if !isErr {
-		return nil
+		return Transition{}, nil
 	}
 	consecutive := int(consC.Val())
 	errs := int(errC.Val())
 	total := int(totC.Val())
 	if reason, trip := shouldTrip(consecutive, errs, total, cfg); trip {
-		r.trip(ctx, target, reason, cfg)
+		return r.trip(ctx, target, Closed, reason, cfg), nil
 	}
-	return nil
+	return Transition{}, nil
 }
 
 // trip ejects the target. Setting :open and :pending together is what makes
 // the later expiry of :open mean half-open rather than closed.
-func (r *RedisStore) trip(ctx context.Context, target, reason string, cfg Config) {
+//
+// :open is claimed with SET NX, so of several replicas tripping the same
+// target at once exactly one wins and reports the transition; the rest find it
+// already open and change nothing. That is also what MemoryStore does with an
+// already-open target ("if s.state == Open, return"): an error arriving while
+// ejected is not a new trip and does not extend the ejection. Before the NX, a
+// further run of errors from requests admitted before the trip re-set :open
+// and silently restarted the ejection clock.
+func (r *RedisStore) trip(ctx context.Context, target string, from State, reason string, cfg Config) Transition {
+	won, err := r.rdb.SetNX(ctx, r.k(target, "open"), reason, cfg.EjectFor).Result()
+	if err != nil || !won {
+		return Transition{}
+	}
+	now := time.Now()
 	pipe := r.rdb.Pipeline()
-	pipe.Set(ctx, r.k(target, "open"), reason, cfg.EjectFor)
 	pipe.Set(ctx, r.k(target, "pending"), "1", pendingTTL(cfg))
 	pipe.Set(ctx, r.k(target, "reason"), reason, pendingTTL(cfg))
-	pipe.Set(ctx, r.k(target, "since"), strconv.FormatInt(time.Now().Unix(), 10), pendingTTL(cfg))
+	pipe.Set(ctx, r.k(target, "since"), strconv.FormatInt(now.Unix(), 10), pendingTTL(cfg))
 	pipe.Del(ctx, r.k(target, "probe"), r.k(target, "cons"), r.k(target, "err"), r.k(target, "tot"))
 	_, _ = pipe.Exec(ctx)
+	return Transition{Target: target, From: from, To: Open, Reason: reason, At: now, EjectedUntil: now.Add(cfg.EjectFor)}
 }
 
 // restore returns the target to service and clears the evidence that ejected
-// it, so a stale error count cannot immediately re-trip it.
-func (r *RedisStore) restore(ctx context.Context, target string) {
+// it, so a stale error count cannot immediately re-trip it. Only the caller
+// whose DEL actually removed :pending reports the transition: requests admitted
+// before the trip can finish during half-open too, and each would otherwise
+// report the same restore.
+func (r *RedisStore) restore(ctx context.Context, target string) Transition {
+	const reason = "half-open probe succeeded; restored"
+	now := time.Now()
 	pipe := r.rdb.Pipeline()
+	pendC := pipe.Del(ctx, r.k(target, "pending"))
 	pipe.Del(ctx,
-		r.k(target, "open"), r.k(target, "pending"), r.k(target, "probe"),
+		r.k(target, "open"), r.k(target, "probe"),
 		r.k(target, "cons"), r.k(target, "err"), r.k(target, "tot"))
-	pipe.Set(ctx, r.k(target, "reason"), "half-open probe succeeded; restored", targetsTTL)
-	pipe.Set(ctx, r.k(target, "since"), strconv.FormatInt(time.Now().Unix(), 10), targetsTTL)
-	_, _ = pipe.Exec(ctx)
+	pipe.Set(ctx, r.k(target, "reason"), reason, targetsTTL)
+	pipe.Set(ctx, r.k(target, "since"), strconv.FormatInt(now.Unix(), 10), targetsTTL)
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return Transition{}
+	}
+	if pendC.Val() == 0 {
+		return Transition{}
+	}
+	return Transition{Target: target, From: HalfOpen, To: Closed, Reason: reason, At: now}
 }
 
 func (r *RedisStore) note(ctx context.Context, target, reason string, cfg Config) {

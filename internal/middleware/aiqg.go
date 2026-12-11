@@ -1091,6 +1091,8 @@ func routingView(r *Routing) events.RoutingView {
 		RequestedModel:             s.RequestedModel,
 		RequestedVendor:            s.RequestedVendor,
 		FallbackHops:               s.FallbackHops,
+		BreakerSkips:               s.BreakerSkips,
+		BreakerTransitions:         s.BreakerTransitions,
 		RoutingReason:              s.RoutingReason,
 		AttemptCount:               s.AttemptCount,
 		FallbackUsed:               s.FallbackUsed,

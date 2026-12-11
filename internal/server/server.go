@@ -1232,6 +1232,16 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 	// provider is unconfigured or unhealthy, and the router records why.
 	reqCtx := r.Context()
 	ctxChanged := false
+	// Breaker visibility: routing records each target it refuses because its
+	// breaker is open; stamped onto the event when the handler ends, success
+	// or failure (an all-ejected request fails in Route, and that is the one
+	// whose skips matter most). Only when a breaker is attached, so a gateway
+	// without one is byte-for-byte unchanged.
+	if br := s.router.Breaker(); br.Enabled() {
+		reqCtx = routing.WithBreakerSkips(reqCtx)
+		ctxChanged = true
+		defer stampBreakerSkips(reqCtx)
+	}
 	if tgt := middleware.ResolvedTarget(reqCtx); tgt != nil && tgt.Provider != "" {
 		reqCtx = routing.WithPinnedProvider(reqCtx, tgt.Provider)
 		if tgt.Model != "" {

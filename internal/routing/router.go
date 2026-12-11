@@ -251,6 +251,11 @@ func (r *Router) Route(ctx context.Context, req *types.ChatRequest) (*types.Rout
 	// configured or the model is unknown to it.
 	regRes := r.resolveViaRegistry(req)
 
+	// Bind the request's breaker-skip log (if the server installed one) to the
+	// resolved model, so a provider-level skip is recorded only for a provider
+	// that could have served it.
+	beginSkipLog(ctx, req.Model)
+
 	// Determine routing strategy
 	strategy := r.determineStrategy(req)
 
@@ -910,12 +915,20 @@ func (r *Router) isEjected(ctx context.Context, name string) bool {
 	if !r.breakerEnabled(ctx) {
 		return false
 	}
+	var ejected bool
 	if r.breakerIsolated(ctx) {
-		return IsolatedEjectedFrom(ctx)[name]
+		ejected = IsolatedEjectedFrom(ctx)[name]
+	} else {
+		r.ejectedMu.RLock()
+		ejected = r.ejected[breaker.Target(name, "")] == breaker.Open
+		r.ejectedMu.RUnlock()
 	}
-	r.ejectedMu.RLock()
-	defer r.ejectedMu.RUnlock()
-	return r.ejected[breaker.Target(name, "")] == breaker.Open
+	if ejected {
+		// Filtered out of the candidate set before any attempt: the case that
+		// used to leave no trace on the event at all.
+		r.noteBreakerSkip(ctx, name, "", breaker.Open)
+	}
+	return ejected
 }
 
 // SetBreaker attaches passive outlier detection. Safe to call with nil, which
@@ -1008,16 +1021,25 @@ func (r *Router) refreshBreakerCache(ctx context.Context) {
 // Records at BOTH granularities: a vendor-wide outage and a single degraded
 // model are different failures needing different responses, and recording only
 // one of them makes the other undetectable.
-func (r *Router) RecordOutcome(ctx context.Context, provider, model string, outcome breaker.Outcome) {
+//
+// Returns the transitions this outcome caused — at most one per granularity —
+// so the caller can put them on the request's event (see BreakerTransition).
+func (r *Router) RecordOutcome(ctx context.Context, provider, model string, outcome breaker.Outcome) []BreakerTransition {
 	if !r.breakerEnabled(ctx) {
-		return
+		return nil
 	}
 	prefix := r.breakerKeyPrefix(ctx)
 	br := r.breakerFor(ctx)
-	br.Record(ctx, prefix+breaker.Target(provider, ""), outcome)
-	if model != "" {
-		br.Record(ctx, prefix+breaker.Target(provider, model), outcome)
+	var out []BreakerTransition
+	if t := br.Record(ctx, prefix+breaker.Target(provider, ""), outcome); t.Changed() {
+		out = append(out, r.transitionFrom(ctx, provider, "", t))
 	}
+	if model != "" {
+		if t := br.Record(ctx, prefix+breaker.Target(provider, model), outcome); t.Changed() {
+			out = append(out, r.transitionFrom(ctx, provider, model, t))
+		}
+	}
+	return out
 }
 
 // breakerFor returns the breaker to use for this request, applying any
@@ -1364,6 +1386,9 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 	br := r.breakerFor(ctx)
 	target := r.breakerKeyPrefix(ctx) + breaker.Target(decision.SelectedProvider, req.Model)
 	ok, state := br.Admit(ctx, target)
+	if !ok {
+		r.noteBreakerSkip(ctx, decision.SelectedProvider, req.Model, state)
+	}
 	if ok {
 		if state == breaker.HalfOpen {
 			decision.Reasoning = append(decision.Reasoning,
@@ -1381,7 +1406,8 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 		if !exists {
 			continue
 		}
-		if admitted, _ := br.Admit(ctx, r.breakerKeyPrefix(ctx)+breaker.Target(name, req.Model)); !admitted {
+		if admitted, st := br.Admit(ctx, r.breakerKeyPrefix(ctx)+breaker.Target(name, req.Model)); !admitted {
+			r.noteBreakerSkip(ctx, name, req.Model, st)
 			continue
 		}
 		r.logger.WithFields(logrus.Fields{
