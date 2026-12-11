@@ -187,5 +187,5 @@ func TestIsolatedSkipAndTransitionAreTenantScoped(t *testing.T) {
 
 type timeT = time.Time
 
-func timeAt(s int64) time.Time        { return time.Unix(1_800_000_000+s, 0) }
-func seconds(n int) time.Duration      { return time.Duration(n) * time.Second }
+func timeAt(s int64) time.Time    { return time.Unix(1_800_000_000+s, 0) }
+func seconds(n int) time.Duration { return time.Duration(n) * time.Second }

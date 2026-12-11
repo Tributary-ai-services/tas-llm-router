@@ -142,5 +142,5 @@ func TestBreakerFieldsWireShape(t *testing.T) {
 
 type timeT = time.Time
 
-func timeAtS(s int64) time.Time   { return time.Unix(1_800_000_000+s, 0) }
-func secs(n int) time.Duration     { return time.Duration(n) * time.Second }
+func timeAtS(s int64) time.Time { return time.Unix(1_800_000_000+s, 0) }
+func secs(n int) time.Duration  { return time.Duration(n) * time.Second }
