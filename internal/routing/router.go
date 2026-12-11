@@ -1386,9 +1386,6 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 	br := r.breakerFor(ctx)
 	target := r.breakerKeyPrefix(ctx) + breaker.Target(decision.SelectedProvider, req.Model)
 	ok, state := br.Admit(ctx, target)
-	if !ok {
-		r.noteBreakerSkip(ctx, decision.SelectedProvider, req.Model, state)
-	}
 	if ok {
 		if state == breaker.HalfOpen {
 			decision.Reasoning = append(decision.Reasoning,
@@ -1397,7 +1394,16 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 		return decision, provider
 	}
 
-	// Denied. Look for any other healthy provider.
+	// Denied. Look for any other healthy provider. Refused alternatives are
+	// noted after the primary, so the event lists the target routing wanted
+	// first.
+	var refused []string
+	var refusedState []breaker.State
+	noteRefused := func() {
+		for i, n := range refused {
+			r.noteBreakerSkip(ctx, n, req.Model, refusedState[i])
+		}
+	}
 	for _, name := range r.providerNames {
 		if name == decision.SelectedProvider || !r.isProviderHealthy(ctx, name) {
 			continue
@@ -1407,9 +1413,14 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 			continue
 		}
 		if admitted, st := br.Admit(ctx, r.breakerKeyPrefix(ctx)+breaker.Target(name, req.Model)); !admitted {
-			r.noteBreakerSkip(ctx, name, req.Model, st)
+			refused, refusedState = append(refused, name), append(refusedState, st)
 			continue
 		}
+		// Recorded only now that the request really goes elsewhere: with no
+		// alternative it proceeds to the ejected target, which is then not a
+		// skip at all.
+		r.noteBreakerSkip(ctx, decision.SelectedProvider, req.Model, state)
+		noteRefused()
 		r.logger.WithFields(logrus.Fields{
 			"ejected": decision.SelectedProvider,
 			"chosen":  name,
@@ -1422,6 +1433,7 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 		}, alt
 	}
 
+	noteRefused()
 	r.logger.WithField("provider", decision.SelectedProvider).
 		Warn("Breaker ejected the selected provider but no alternative is available; proceeding")
 	decision.Reasoning = append(decision.Reasoning,

@@ -189,3 +189,28 @@ type timeT = time.Time
 
 func timeAt(s int64) time.Time    { return time.Unix(1_800_000_000+s, 0) }
 func seconds(n int) time.Duration { return time.Duration(n) * time.Second }
+
+// With nowhere else to go the request proceeds to the ejected target, which
+// was therefore not skipped and must not be reported as if it were.
+func TestNoSkipWhenEjectedTargetProceeds(t *testing.T) {
+	logger := logrus.New()
+	logger.SetLevel(logrus.FatalLevel)
+	r := NewRouter(logger)
+	r.RegisterProvider("openai", &stubProvider{name: "openai"})
+	r.updateHealthStatus(context.Background())
+	b := breaker.New(breaker.NewMemoryStore(), breaker.Config{ConsecutiveErrors: 1})
+	r.SetBreaker(b)
+	r.SetBreakerDefaultEnabled(true)
+	req := &types.ChatRequest{Model: "gpt-4o-mini"}
+	b.Record(context.Background(), breaker.Target("openai", req.Model), breaker.ServerError)
+
+	ctx := WithBreakerSkips(context.Background())
+	beginSkipLog(ctx, req.Model)
+	got, _ := r.admitOrReselect(ctx, req, &RoutingDecision{SelectedProvider: "openai"}, r.providers["openai"], RoutingStrategySpecific)
+	if got.SelectedProvider != "openai" {
+		t.Fatalf("selected %q", got.SelectedProvider)
+	}
+	if s := BreakerSkipsFrom(ctx); len(s) != 0 {
+		t.Fatalf("proceeding to the ejected target recorded a skip: %+v", s)
+	}
+}
