@@ -192,6 +192,22 @@ func (e *LogEmitter) Emit(_ context.Context, req RequestEnvelope, resp ResponseE
 		}
 		respFields["fallback_hops"] = strings.Join(hops, ",")
 	}
+	// Breaker visibility, same joined-list form as fallback_hops so LogQL can
+	// filter on it (| json | breaker_skips != "").
+	if len(resp.Data.BreakerSkips) > 0 {
+		xs := make([]string, len(resp.Data.BreakerSkips))
+		for i, b := range resp.Data.BreakerSkips {
+			xs[i] = b.Provider + "/" + b.Model
+		}
+		respFields["breaker_skips"] = strings.Join(xs, ",")
+	}
+	if len(resp.Data.BreakerTransitions) > 0 {
+		xs := make([]string, len(resp.Data.BreakerTransitions))
+		for i, t := range resp.Data.BreakerTransitions {
+			xs[i] = t.Provider + "/" + t.Model + ":" + t.From + "->" + t.To
+		}
+		respFields["breaker_transitions"] = strings.Join(xs, ",")
+	}
 	if resp.Data.AttemptCount > 0 {
 		respFields["attempt_count"] = resp.Data.AttemptCount
 		respFields["fallback_used"] = resp.Data.FallbackUsed

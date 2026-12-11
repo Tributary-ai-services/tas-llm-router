@@ -103,6 +103,10 @@ type Routing struct {
 	// decision's reasons, stamped when execution ends (success or failure).
 	fallbackHops  []events.FallbackHop
 	routingReason []string
+	// Breaker visibility: targets skipped because their breaker was open, and
+	// the open/close transitions this request's outcome caused.
+	breakerSkips       []events.BreakerSkip
+	breakerTransitions []events.BreakerTransition
 
 	// Routing-layer retry metadata for the MVP Reliability proxy.
 	// attemptCount=0 means unset; 1 = clean first try.
@@ -312,6 +316,9 @@ type RoutingSnapshot struct {
 	FallbackHops    []events.FallbackHop
 	RoutingReason   []string
 
+	BreakerSkips       []events.BreakerSkip
+	BreakerTransitions []events.BreakerTransition
+
 	// Routing-layer retry signals (from types.RouterMetadata).
 	// RetrySet distinguishes "router didn't surface metadata" (no
 	// score) from "1 attempt, no fallback" (Healthy score).
@@ -439,6 +446,8 @@ func (r *Routing) Snapshot() RoutingSnapshot {
 		RequestedModel:             r.requestedModel,
 		RequestedVendor:            r.requestedVendor,
 		FallbackHops:               append([]events.FallbackHop(nil), r.fallbackHops...),
+		BreakerSkips:               append([]events.BreakerSkip(nil), r.breakerSkips...),
+		BreakerTransitions:         append([]events.BreakerTransition(nil), r.breakerTransitions...),
 		RoutingReason:              append([]string(nil), r.routingReason...),
 		AttemptCount:               r.attemptCount,
 		FallbackUsed:               r.fallbackUsed,
@@ -966,6 +975,31 @@ func StampFallbackHop(ctx context.Context, hop events.FallbackHop) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fallbackHops = append(r.fallbackHops, hop)
+}
+
+// StampBreakerSkips records the targets this request was not sent to because
+// their breaker was open. Overwrites: the server stamps the routing layer's
+// complete list once, when the handler ends.
+func StampBreakerSkips(ctx context.Context, skips []events.BreakerSkip) {
+	r := RoutingFromContext(ctx)
+	if r == nil || len(skips) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.breakerSkips = append([]events.BreakerSkip(nil), skips...)
+}
+
+// StampBreakerTransition appends a breaker open/close this request's outcome
+// caused, in the order the attempts reported them.
+func StampBreakerTransition(ctx context.Context, t events.BreakerTransition) {
+	r := RoutingFromContext(ctx)
+	if r == nil || t.Provider == "" || t.To == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.breakerTransitions = append(r.breakerTransitions, t)
 }
 
 // StampRoutingReason records the routing decision's reasons (AIQG-139).

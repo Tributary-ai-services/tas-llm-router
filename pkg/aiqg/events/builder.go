@@ -182,6 +182,11 @@ type RoutingView struct {
 	FallbackHops    []FallbackHop
 	RoutingReason   []string
 
+	// Breaker visibility: targets skipped because their breaker was open,
+	// and the transitions this request caused.
+	BreakerSkips       []BreakerSkip
+	BreakerTransitions []BreakerTransition
+
 	// Routing-layer retry signals from types.RouterMetadata. Drive
 	// the MVP Reliability score (a gateway-fulfillment proxy for
 	// the spec's pass@k). RetrySet=false means the routing layer
@@ -806,6 +811,8 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		RequestedModel:             routing.RequestedModel,
 		RequestedVendor:            routing.RequestedVendor,
 		FallbackHops:               routing.FallbackHops,
+		BreakerSkips:               routing.BreakerSkips,
+		BreakerTransitions:         routing.BreakerTransitions,
 		RoutingReason:              routing.RoutingReason,
 		Streamed:                   snap.ChunkCount > 0,
 		ChunkCount:                 snap.ChunkCount,

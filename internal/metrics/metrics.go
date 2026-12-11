@@ -460,6 +460,19 @@ var (
 		[]string{"from", "to", "path", "outcome"},
 	)
 
+	// BreakerTransitionsTotal counts circuit-breaker state changes, by provider
+	// NAME, granularity (provider | model — the model itself is deliberately
+	// not a label), the state entered (open | closed) and scope (fleet |
+	// tenant). The fleet-wide operator view; the per-tenant record is the
+	// response event's data.breaker_transitions.
+	BreakerTransitionsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llm_router_breaker_transitions_total",
+			Help: "Circuit-breaker transitions by provider, granularity, state entered and scope.",
+		},
+		[]string{"provider", "granularity", "to", "scope"},
+	)
+
 	// ModelAliasResolutionTotal counts alias→model resolutions done at routing.
 	ModelAliasResolutionTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -486,6 +499,7 @@ func init() {
 		RegistrySyncTotal,
 		ModelFallbackTotal,
 		ProviderFallbackTotal,
+		BreakerTransitionsTotal,
 		ModelAliasResolutionTotal,
 		ModelValidationTotal,
 		StreamEmptyTotal,
@@ -506,6 +520,16 @@ func ObserveRegistrySync(provider string, d time.Duration, ok bool) {
 // ObserveModelFallback records a registry fallback from one model to another.
 func ObserveModelFallback(from, to string) {
 	ModelFallbackTotal.WithLabelValues(from, to).Inc()
+}
+
+// ObserveBreakerTransition records one breaker open/close. granularity is
+// "model" when model is non-empty, else "provider".
+func ObserveBreakerTransition(provider, model, to, scope string) {
+	g := "provider"
+	if model != "" {
+		g = "model"
+	}
+	BreakerTransitionsTotal.WithLabelValues(provider, g, to, scope).Inc()
 }
 
 // ObserveProviderFallback records one cross-provider fallback decision.

@@ -417,7 +417,7 @@ func (s *Server) requestFallbackProviders(metadata *types.RouterMetadata) []stri
 // (tas-llm-router#151).
 func (s *Server) attemptOnce(ctx context.Context, req *types.ChatRequest, provider providers.LLMProvider, name string) (*types.ChatResponse, error) {
 	resp, err := provider.ChatCompletion(ctx, req)
-	s.router.RecordOutcome(ctx, name, req.Model, breaker.ClassifyError(err))
+	s.noteBreakerTransitions(ctx, s.router.RecordOutcome(ctx, name, req.Model, breaker.ClassifyError(err)))
 	if err != nil {
 		s.logger.WithError(err).WithField("provider", name).Error("Chat completion failed")
 	}
@@ -456,7 +456,7 @@ func (s *Server) attemptCompletionWithRetry(ctx context.Context, req *types.Chat
 
 		// Attempt completion
 		resp, err := provider.ChatCompletion(ctx, req)
-		s.router.RecordOutcome(ctx, providerName, req.Model, breaker.ClassifyError(err))
+		s.noteBreakerTransitions(ctx, s.router.RecordOutcome(ctx, providerName, req.Model, breaker.ClassifyError(err)))
 		if err == nil {
 			return resp, nil
 		}

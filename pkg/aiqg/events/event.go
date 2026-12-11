@@ -329,6 +329,16 @@ type ResponseEvent struct {
 	// got. AIQG-139.
 	FallbackHops []FallbackHop `json:"fallback_hops,omitempty"`
 
+	// Breaker visibility (B4 follow-up). BreakerSkips lists every target this
+	// request was NOT sent to because its circuit breaker was open — the
+	// steering that happens before any attempt, which FallbackHops cannot see
+	// because nothing was attempted. BreakerTransitions lists the breaker
+	// state changes this request's own outcome caused (opened or closed).
+	// Both omitempty: a request the breaker did not touch is unchanged. Only
+	// breaker-generated text, never request content.
+	BreakerSkips       []BreakerSkip       `json:"breaker_skips,omitempty"`
+	BreakerTransitions []BreakerTransition `json:"breaker_transitions,omitempty"`
+
 	// Routing-layer outcome (AIQG-139). AttemptCount/FallbackUsed have long
 	// driven the Reliability score but were never serialized; RoutingReason is
 	// the decision's own explanation (strategy reasoning, then one line per
@@ -691,6 +701,39 @@ type FallbackHop struct {
 	// Class is the failure class that moved routing on (vendor_error,
 	// rate_limited, context_overflow, timeout, ...). Empty when not classified.
 	Class string `json:"class,omitempty"`
+}
+
+// BreakerSkip is one target a request was not sent to because its breaker was
+// open.
+type BreakerSkip struct {
+	Provider string `json:"provider"`
+	// Model is empty when the whole provider was ejected.
+	Model string `json:"model,omitempty"`
+	// State is the breaker state that refused it: open, or half_open while
+	// another request holds the single recovery probe.
+	State string `json:"state"`
+	// Since is when the ejection began, when the breaker store knows.
+	Since  time.Time `json:"since,omitzero"`
+	Reason string    `json:"reason,omitempty"`
+	// Scope is fleet (the shared breaker, tripped by any tenant's traffic) or
+	// tenant (this tenant's isolated breaker).
+	Scope string `json:"scope,omitempty"`
+}
+
+// BreakerTransition is a breaker opening or closing, recorded on the event of
+// the request whose outcome caused it.
+type BreakerTransition struct {
+	Provider string `json:"provider"`
+	// Model is empty for the provider-wide breaker.
+	Model string `json:"model,omitempty"`
+	// From/To: closed→open (tripped), half_open→open (probe failed, ejected
+	// again), half_open→closed (probe succeeded, restored).
+	From         string    `json:"from"`
+	To           string    `json:"to"`
+	Reason       string    `json:"reason,omitempty"`
+	At           time.Time `json:"at"`
+	EjectedUntil time.Time `json:"ejected_until,omitzero"`
+	Scope        string    `json:"scope,omitempty"`
 }
 
 // FallbackHop outcomes.

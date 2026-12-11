@@ -119,7 +119,7 @@ func (m *MemoryStore) Admit(_ context.Context, target string, cfg Config) (bool,
 	return true, HalfOpen, nil
 }
 
-func (m *MemoryStore) Record(_ context.Context, target string, outcome Outcome, cfg Config) error {
+func (m *MemoryStore) Record(_ context.Context, target string, outcome Outcome, cfg Config) (Transition, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
@@ -136,14 +136,14 @@ func (m *MemoryStore) Record(_ context.Context, target string, outcome Outcome, 
 			s.reason = "half-open probe failed; ejected again"
 			s.since = now
 			s.ejectedUntil = now.Add(cfg.EjectFor)
-			return nil
+			return Transition{Target: target, From: HalfOpen, To: Open, Reason: s.reason, At: now, EjectedUntil: s.ejectedUntil}, nil
 		}
 		s.state = Closed
 		s.reason = "half-open probe succeeded; restored"
 		s.since = now
 		s.consecutive = 0
 		s.events = nil
-		return nil
+		return Transition{Target: target, From: HalfOpen, To: Closed, Reason: s.reason, At: now}, nil
 	}
 
 	isErr := outcome.countsTowardEjection()
@@ -161,15 +161,16 @@ func (m *MemoryStore) Record(_ context.Context, target string, outcome Outcome, 
 	}
 
 	if s.state == Open {
-		return nil
+		return Transition{}, nil
 	}
 	if reason, trip := shouldTrip(s.consecutive, countErrs(s.events), len(s.events), cfg); trip {
 		s.state = Open
 		s.reason = reason
 		s.since = now
 		s.ejectedUntil = now.Add(cfg.EjectFor)
+		return Transition{Target: target, From: Closed, To: Open, Reason: reason, At: now, EjectedUntil: s.ejectedUntil}, nil
 	}
-	return nil
+	return Transition{}, nil
 }
 
 func countErrs(evts []memEvent) int {
