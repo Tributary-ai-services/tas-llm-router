@@ -78,7 +78,7 @@ spec:
         # flow_id attribution (#252). That is TEST-3's lesson and OPS-14's
         # hazard: a merged PR pinning the previous image is a loaded gun
         # pointed at the one that replaced it.
-        image: llm-router:5.131.0@sha256:4b22baedff351aab853ec0ddb05c0c107753ab82e4a9b8ce4e971d770b021449
+        image: llm-router:5.132.0@sha256:b386f85956b204104d2eb65c344774509dcd8f754caad219dcf3ee6eb4737f26
         imagePullPolicy: Always
         ports:
         - containerPort: 8086
