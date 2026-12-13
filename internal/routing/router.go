@@ -588,11 +588,8 @@ func (r *Router) determineStrategy(req *types.ChatRequest) RoutingStrategy {
 func (r *Router) isSpecificProviderRequested(model string) bool {
 	matchCount := 0
 	for _, provider := range r.providers {
-		for _, m := range provider.GetCapabilities().SupportedModels {
-			if m.Name == model || m.ProviderModelID == model {
-				matchCount++
-				break
-			}
+		if listsModel(provider.GetCapabilities().SupportedModels, model) {
+			matchCount++
 		}
 	}
 	return matchCount == 1
@@ -602,10 +599,8 @@ func (r *Router) isSpecificProviderRequested(model string) bool {
 // the requested model in its capabilities.
 func (r *Router) getProviderForModel(model string) (string, bool) {
 	for name, provider := range r.providers {
-		for _, m := range provider.GetCapabilities().SupportedModels {
-			if m.Name == model || m.ProviderModelID == model {
-				return name, true
-			}
+		if listsModel(provider.GetCapabilities().SupportedModels, model) {
+			return name, true
 		}
 	}
 	return "", false
@@ -633,16 +628,34 @@ func providerServesModel(prov providers.LLMProvider, model string) bool {
 	if len(models) == 0 {
 		return true
 	}
-	for _, m := range models {
-		if m.Name == model || m.ProviderModelID == model {
-			return true
-		}
-	}
-	return false
+	return listsModel(models, model)
 }
 
 // routeByStrategy routes the request using the specified strategy
 func (r *Router) routeByStrategy(ctx context.Context, req *types.ChatRequest, strategy RoutingStrategy) (*RoutingDecision, providers.LLMProvider, error) {
+	dec, prov, err := r.routeByStrategyInner(ctx, req, strategy)
+	// Say which providers were never candidates because they do not serve
+	// the model, so "why not X" is answered on the event, not in the code.
+	if err == nil && dec != nil {
+		if line := excludedReason(req.Model, r.providersNotServing(req.Model)); line != "" {
+			dec.Reasoning = append(dec.Reasoning, line)
+		}
+	}
+	return dec, prov, err
+}
+
+// providersNotServing lists every registered provider that does not serve
+// model, sorted.
+func (r *Router) providersNotServing(model string) []string {
+	all := make([]string, 0, len(r.providers))
+	for name := range r.providers {
+		all = append(all, name)
+	}
+	_, excluded := r.splitByModel(all, model)
+	return excluded
+}
+
+func (r *Router) routeByStrategyInner(ctx context.Context, req *types.ChatRequest, strategy RoutingStrategy) (*RoutingDecision, providers.LLMProvider, error) {
 	// A matched rule may replace the configured strategy for this request.
 	// Checked first, and falls through untouched when no rule asked — a rule
 	// that does not request a new strategy must behave exactly as before.
@@ -667,7 +680,7 @@ func (r *Router) routeByStrategy(ctx context.Context, req *types.ChatRequest, st
 func (r *Router) routeToSpecificProvider(ctx context.Context, req *types.ChatRequest) (*RoutingDecision, providers.LLMProvider, error) {
 	providerName, found := r.getProviderForModel(req.Model)
 	if !found {
-		return nil, nil, fmt.Errorf("no provider found for model %s", req.Model)
+		return nil, nil, &ModelNotServedError{Model: req.Model}
 	}
 
 	provider := r.providers[providerName]
@@ -699,9 +712,11 @@ func (r *Router) routeToSpecificProvider(ctx context.Context, req *types.ChatReq
 
 // routeByCost routes to the most cost-effective provider
 func (r *Router) routeByCost(ctx context.Context, req *types.ChatRequest) (*RoutingDecision, providers.LLMProvider, error) {
-	candidates := r.getHealthyProviders(ctx)
-	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("no healthy providers available")
+	// Only providers that serve the model are candidates (a strategy that
+	// priced or timed a provider for a model it does not serve chose a 404).
+	candidates, _, err := r.servingCandidates(ctx, req)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Filter providers by feature requirements
@@ -781,9 +796,11 @@ func (r *Router) routeByCost(ctx context.Context, req *types.ChatRequest) (*Rout
 
 // routeByPerformance routes to the fastest provider
 func (r *Router) routeByPerformance(ctx context.Context, req *types.ChatRequest) (*RoutingDecision, providers.LLMProvider, error) {
-	candidates := r.getHealthyProviders(ctx)
-	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("no healthy providers available")
+	// Only providers that serve the model are candidates (a strategy that
+	// priced or timed a provider for a model it does not serve chose a 404).
+	candidates, _, err := r.servingCandidates(ctx, req)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Filter providers by feature requirements
@@ -832,9 +849,11 @@ func (r *Router) routeByPerformance(ctx context.Context, req *types.ChatRequest)
 
 // routeRoundRobin routes using round-robin strategy
 func (r *Router) routeRoundRobin(ctx context.Context, req *types.ChatRequest) (*RoutingDecision, providers.LLMProvider, error) {
-	candidates := r.getHealthyProviders(ctx)
-	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("no healthy providers available")
+	// Only providers that serve the model are candidates (a strategy that
+	// priced or timed a provider for a model it does not serve chose a 404).
+	candidates, _, err := r.servingCandidates(ctx, req)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Filter providers by feature requirements
@@ -1180,7 +1199,9 @@ func (r *Router) buildFallbackChain(ctx context.Context, primary string, req *ty
 	for _, name := range candidates {
 		if name != primary {
 			provider := r.providers[name]
-			if r.supportsRequiredFeatures(provider, req) {
+			// A fallback keeps the request's model, so it may only go to a
+			// provider that serves it.
+			if r.supportsRequiredFeatures(provider, req) && providerServesModel(provider, req.Model) {
 				fallbacks = append(fallbacks, name)
 			}
 		}
