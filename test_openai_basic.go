@@ -28,12 +28,12 @@ func main() {
 		APIKey: apiKey,
 		Models: []types.ModelInfo{
 			{
-				Name:              "gpt-3.5-turbo",
-				ProviderModelID:   "gpt-3.5-turbo",
-				InputCostPer1K:    0.0015,
-				OutputCostPer1K:   0.002,
-				MaxContextWindow:  16385,
-				MaxOutputTokens:   4096,
+				Name:             "gpt-3.5-turbo",
+				ProviderModelID:  "gpt-3.5-turbo",
+				InputCostPer1K:   0.0015,
+				OutputCostPer1K:  0.002,
+				MaxContextWindow: 16385,
+				MaxOutputTokens:  4096,
 			},
 		},
 		Timeout: 30 * time.Second,

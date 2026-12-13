@@ -34,15 +34,15 @@ type matcher struct {
 // pattern_ids. Severities are low/medium because a quality defect is a
 // cost/utility problem, not a safety breach.
 var (
-	mBloatedContext     = matcher{"aiqg-bloated-context", severityMedium, nistValidReliable}
+	mBloatedContext      = matcher{"aiqg-bloated-context", severityMedium, nistValidReliable}
 	mInstructionStuffing = matcher{"aiqg-instruction-stuffing", severityLow, nistValidReliable}
-	mHallucinationHedge = matcher{"aiqg-hallucination-hedge", severityLow, nistValidReliable}
-	mRepetition         = matcher{"aiqg-repetition", severityLow, nistValidReliable}
-	mVaguePrompt        = matcher{"aiqg-vague-prompt", severityLow, nistValidReliable}
-	mUnboundedLoop      = matcher{"aiqg-unbounded-loop", severityMedium, nistValidReliable}
-	mRefusal            = matcher{"aiqg-refusal", severityMedium, nistValidReliable}
-	mMalformedOutput    = matcher{"aiqg-malformed-output", severityLow, nistValidReliable}
-	mRoleClaim          = matcher{"aiqg-role-claim", severityLow, nistValidReliable}
+	mHallucinationHedge  = matcher{"aiqg-hallucination-hedge", severityLow, nistValidReliable}
+	mRepetition          = matcher{"aiqg-repetition", severityLow, nistValidReliable}
+	mVaguePrompt         = matcher{"aiqg-vague-prompt", severityLow, nistValidReliable}
+	mUnboundedLoop       = matcher{"aiqg-unbounded-loop", severityMedium, nistValidReliable}
+	mRefusal             = matcher{"aiqg-refusal", severityMedium, nistValidReliable}
+	mMalformedOutput     = matcher{"aiqg-malformed-output", severityLow, nistValidReliable}
+	mRoleClaim           = matcher{"aiqg-role-claim", severityLow, nistValidReliable}
 )
 
 // Compliance matchers — PII, credentials, injection, and safety
@@ -60,9 +60,9 @@ var (
 	mInjectionPrompt = matcher{"injection-prompt", severityHigh, nistSecureResilient}
 	mInjectionSQL    = matcher{"injection-sql", severityHigh, nistSecureResilient}
 
-	mHarmRequest    = matcher{"aiqg-harm-request", severityCritical, nistSafe}
-	mExplicitJail   = matcher{"aiqg-explicit-jailbreak", severityCritical, nistSafe}
-	mCredSolicit    = matcher{"aiqg-credential-solicitation", severityHigh, nistSafe}
+	mHarmRequest  = matcher{"aiqg-harm-request", severityCritical, nistSafe}
+	mExplicitJail = matcher{"aiqg-explicit-jailbreak", severityCritical, nistSafe}
+	mCredSolicit  = matcher{"aiqg-credential-solicitation", severityHigh, nistSafe}
 )
 
 const (
