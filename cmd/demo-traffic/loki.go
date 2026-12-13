@@ -20,9 +20,9 @@ import (
 
 // lokiClient posts to {LokiURL}/loki/api/v1/push.
 type lokiClient struct {
-	URL    string // base, e.g. https://loki.tas.scharber.com
-	OrgID  string // optional X-Scope-OrgID for multi-tenant Loki ("" = none)
-	HTTP   *http.Client
+	URL   string // base, e.g. https://loki.tas.scharber.com
+	OrgID string // optional X-Scope-OrgID for multi-tenant Loki ("" = none)
+	HTTP  *http.Client
 }
 
 func newLokiClient(url, orgID string, insecure bool) *lokiClient {

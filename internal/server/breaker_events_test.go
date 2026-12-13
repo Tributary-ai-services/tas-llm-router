@@ -72,7 +72,7 @@ func TestBreakerTripAndSkipReachTheEvent(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-		// Request 2: routing refuses primary before any attempt. Same wiring as
+	// Request 2: routing refuses primary before any attempt. Same wiring as
 	// handleChatCompletion: a skip log on the context, stamped at the end.
 	ctx2, rt2 := ruleCtx(nil, resilience.Limits{})
 	ctx2 = routing.WithBreakerSkips(ctx2)

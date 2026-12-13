@@ -69,7 +69,7 @@ type stepSpec struct {
 type agentPersona struct {
 	Name      string
 	Version   string
-	TurnsLo   int     // flows per conversation (multi-turn); 1 = each flow its own conversation
+	TurnsLo   int // flows per conversation (multi-turn); 1 = each flow its own conversation
 	TurnsHi   int
 	TraceProb float64 // fraction of flows whose flow_id arrived via W3C traceparent (identity_source=trace) vs an explicit header
 	BuildFlow func(g rng) []stepSpec
