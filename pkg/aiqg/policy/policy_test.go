@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -111,5 +112,35 @@ func TestStaticResolver(t *testing.T) {
 	// Resolution carries a json.RawMessage (uncomparable), so compare fields.
 	if err != nil || got.BundleID != want.BundleID || got.BundleName != want.BundleName || got.Source != want.Source {
 		t.Errorf("got %+v err=%v want %+v err=nil", got, err, want)
+	}
+}
+
+// Labels travel on every resolve, and labels_supplied says this caller
+// forwards them even when the request carried none: the dashboard skips
+// labels-constrained route rules for a caller that does not declare it.
+func TestDashboardResolver_SendsLabels(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"bundle_id":"","bundle_name":"(default)","source":"default"}`))
+	}))
+	defer srv.Close()
+	r, _ := NewDashboardResolver(srv.URL, "secret")
+	if _, err := r.Resolve(context.Background(), ResolveRequest{TenantID: "t1", Labels: map[string]string{"locale": "fr-CA"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), ResolveRequest{TenantID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("got %d bodies", len(bodies))
+	}
+	if l, _ := bodies[0]["labels"].(map[string]any); l["locale"] != "fr-CA" || bodies[0]["labels_supplied"] != true {
+		t.Fatalf("labelled resolve: %v", bodies[0])
+	}
+	if _, ok := bodies[1]["labels"]; ok || bodies[1]["labels_supplied"] != true {
+		t.Fatalf("unlabelled resolve must omit labels and still declare labels_supplied: %v", bodies[1])
 	}
 }

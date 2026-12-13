@@ -136,6 +136,10 @@ type ResolveRequest struct {
 	Model        string
 	WorkflowType string
 	Vendor       string
+	// Labels are the request's parsed TAS-Labels (nil when it sent none).
+	// Route rules may select on them (a locale group); the dashboard
+	// evaluates the match, never this package.
+	Labels map[string]string
 }
 
 // DashboardResolver calls aiqg-dashboard-be's POST /internal/policy/resolve.
@@ -175,14 +179,22 @@ func NewDashboardResolver(baseURL, internalAuthToken string) (*DashboardResolver
 // types in sync is enforced by a smoke test, not by an import (would
 // drag Gin into this package's dep tree otherwise).
 type resolveRequest struct {
-	TenantID           string `json:"tenant_id"`
-	AIQGAccountID      string `json:"aiqg_account_id,omitempty"`
-	PolicyBundleHeader string `json:"policy_bundle_header,omitempty"`
-	SourceApp          string `json:"source_app,omitempty"`
-	Path               string `json:"path,omitempty"`
-	Model              string `json:"model,omitempty"`
-	WorkflowType       string `json:"workflow_type,omitempty"`
-	Vendor             string `json:"vendor,omitempty"`
+	TenantID           string            `json:"tenant_id"`
+	AIQGAccountID      string            `json:"aiqg_account_id,omitempty"`
+	PolicyBundleHeader string            `json:"policy_bundle_header,omitempty"`
+	SourceApp          string            `json:"source_app,omitempty"`
+	Path               string            `json:"path,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	WorkflowType       string            `json:"workflow_type,omitempty"`
+	Vendor             string            `json:"vendor,omitempty"`
+	Labels             map[string]string `json:"labels,omitempty"`
+	// LabelsSupplied tells the resolver this caller forwards TAS-Labels, so
+	// an absent labels map means "the request carried none", not "this
+	// caller cannot say". Always true from this client. A caller without it
+	// (router < 5.133.0) has every labels-constrained route rule skipped:
+	// such a rule is never evaluated against a request whose labels the
+	// resolver was not given.
+	LabelsSupplied bool `json:"labels_supplied"`
 }
 
 type resolveResponse struct {
@@ -243,6 +255,8 @@ func (r *DashboardResolver) Resolve(ctx context.Context, req ResolveRequest) (Re
 		Model:              req.Model,
 		WorkflowType:       req.WorkflowType,
 		Vendor:             req.Vendor,
+		Labels:             req.Labels,
+		LabelsSupplied:     true,
 	})
 	if err != nil {
 		return Default(), fmt.Errorf("policy.DashboardResolver: marshal: %w", err)

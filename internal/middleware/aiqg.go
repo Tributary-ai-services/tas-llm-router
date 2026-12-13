@@ -304,6 +304,7 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 			PolicyBundleHeader: parsed.PolicyBundle,
 			SourceApp:          parsed.SourceApp,
 			Path:               r.URL.Path,
+			Labels:             parsed.Labels,
 		})
 		if err != nil {
 			// Don't fail the request — operators see the resolver
@@ -325,6 +326,7 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 				tenantID:  resolvedToken.TenantID,
 				accountID: resolvedToken.AIQGAccountID,
 				sourceApp: parsed.SourceApp,
+				labels:    copyStringMap(parsed.Labels),
 			})
 		}
 	}
@@ -872,6 +874,9 @@ type policyResolveCtx struct {
 	tenantID  string
 	accountID string
 	sourceApp string
+	// labels are the request's parsed TAS-Labels, so a route rule can select
+	// on them (a locale group) at routing time as well as at receipt.
+	labels map[string]string
 }
 
 type policyResolveCtxKey struct{}
@@ -915,6 +920,7 @@ func ResolveBundleForRouting(ctx context.Context, model, workflowType, path stri
 		Path:          path,
 		Model:         model,
 		WorkflowType:  workflowType,
+		Labels:        pc.labels,
 	})
 	if err != nil {
 		return
