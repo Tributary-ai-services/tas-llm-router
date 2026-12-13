@@ -1575,11 +1575,17 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 	// server/middleware layer and doesn't leak into the routing package.
 	vendor := provider.GetProviderName()
 	middleware.StampVendor(r.Context(), vendor)
+	// The event records the model actually sent, not the one asked for, when
+	// routing changed it (a fallback-chain tier entered before any attempt,
+	// AIQG-149). requested_model keeps the caller's.
+	if metadata.Model != "" {
+		middleware.StampRoutedModel(r.Context(), metadata.Model)
+	}
 
 	// AIQG BYOK (Plan #14): resolve the effective upstream key for the routed
 	// vendor and carry it on ctx for the provider to inject. Returns nil to
 	// signal it already wrote a 402 (BYOK-only tenant with no stored key).
-	if nr := s.applyBYOKKey(w, r, vendor); nr == nil {
+	if nr := s.applyBYOKKeyFor(w, r, vendor, metadata.KeyProvider); nr == nil {
 		return
 	} else {
 		r = nr
@@ -1621,6 +1627,16 @@ func bearerKey(s string) string {
 // unchanged) outside AIQG mode or when the resolver isn't wired — so non-BYOK
 // traffic is unaffected and the provider falls back to its configured key.
 func (s *Server) applyBYOKKey(w http.ResponseWriter, r *http.Request, vendor string) *http.Request {
+	return s.applyBYOKKeyFor(w, r, vendor, "")
+}
+
+// applyBYOKKeyFor is applyBYOKKey for a routed completion. keyProvider names
+// the provider routing aimed the request at when it then moved it elsewhere
+// (RouterMetadata.KeyProvider): an unusable pin, a denied vendor, an open
+// breaker. A per-request customer key was sent for THAT provider, so it is
+// bound there and the provider actually called gets its own key decision,
+// exactly as a fallback provider does (#291, AIQG-149). Empty = vendor.
+func (s *Server) applyBYOKKeyFor(w http.ResponseWriter, r *http.Request, vendor, keyProvider string) *http.Request {
 	ctx := r.Context()
 	tenant := middleware.ResolvedTenantFromContext(ctx)
 	if tenant == "" || s.credResolver == nil {
@@ -1635,8 +1651,21 @@ func (s *Server) applyBYOKKey(w http.ResponseWriter, r *http.Request, vendor str
 	//    key, exactly as today. The key is bound to the routed provider's name,
 	//    so a later fallback to another provider never sends it there.
 	if perReq := bearerKey(vendorUpstreamKey(ctx)); perReq != "" {
-		middleware.StampCredentialSource(ctx, "upstream_header", "")
-		return r.WithContext(upstreamkey.With(ctx, vendor, perReq))
+		if keyProvider == "" || keyProvider == vendor {
+			middleware.StampCredentialSource(ctx, "upstream_header", "")
+			return r.WithContext(upstreamkey.With(ctx, vendor, perReq))
+		}
+		// Moved off the provider the key is for. Bound to that provider, the
+		// customer's key can never reach this one; resolve this one's own.
+		ctx = upstreamkey.With(ctx, keyProvider, perReq)
+		nctx, d := s.keyForFallback(ctx, vendor)
+		if d.refused {
+			s.writeErrorCtx(w, r, http.StatusPaymentRequired,
+				fmt.Sprintf("provider_key_required: this request was routed to %s, and the account has no stored %s credential and shared-key fallback is disabled", vendor, vendor))
+			return nil
+		}
+		middleware.StampCredentialSource(ctx, d.source, d.credentialID)
+		return r.WithContext(nctx)
 	}
 
 	// 2 + 3. Stored credential for (tenant, vendor), else the shared key when

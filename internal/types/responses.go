@@ -182,6 +182,17 @@ type RouterMetadata struct {
 	OriginalModel  string `json:"original_model,omitempty"`
 	ResolvedModel  string `json:"resolved_model,omitempty"`
 	FallbackReason string `json:"fallback_reason,omitempty"`
+
+	// ChainPosition is the route-rule fallback-chain tier routing already
+	// entered before any attempt (an unusable pin starts at a tier), so the
+	// executor resumes the walk after it. 0 = the chain was not entered.
+	ChainPosition int `json:"-"`
+
+	// KeyProvider names the provider a customer's per-request upstream key
+	// belongs to, when routing moved the request off it (AIQG-149, #291).
+	// Empty = the routed provider. Never serialised: it is a routing-internal
+	// fact used to keep that key away from the provider actually called.
+	KeyProvider string `json:"-"`
 }
 
 type CostEstimate struct {
