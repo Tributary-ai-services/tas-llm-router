@@ -1562,7 +1562,7 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 	// Route the request
 	metadata, provider, err := s.router.Route(r.Context(), &req)
 	if err != nil {
-		s.writeErrorCtx(w, r, http.StatusServiceUnavailable, fmt.Sprintf("Routing failed: %v", err))
+		s.writeErrorCtx(w, r, routingFailureStatus(err), fmt.Sprintf("Routing failed: %v", err))
 		return
 	}
 	// Registry observability (epic #2, Phase 5): record an alias resolution or a
@@ -3060,12 +3060,24 @@ func (s *Server) handleRoutingDecision(w http.ResponseWriter, r *http.Request) {
 	// Get routing decision
 	metadata, _, err := s.router.Route(r.Context(), &req)
 	if err != nil {
-		s.writeErrorResponse(w, http.StatusServiceUnavailable, fmt.Sprintf("Routing failed: %v", err))
+		s.writeErrorResponse(w, routingFailureStatus(err), fmt.Sprintf("Routing failed: %v", err))
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(metadata)
+}
+
+// routingFailureStatus is the status for a request routing could not place.
+// A model no provider serves is the caller's 404 (as GET /v1/models/{model}
+// answers); a model whose providers are all unavailable, and every other
+// routing failure, stays the 503 it has always been.
+func routingFailureStatus(err error) int {
+	var mn *routing.ModelNotServedError
+	if errors.As(err, &mn) {
+		return mn.HTTPStatus()
+	}
+	return http.StatusServiceUnavailable
 }
 
 // Helper functions
