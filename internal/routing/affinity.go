@@ -45,7 +45,7 @@ func AffinityFrom(ctx context.Context) affinity.Decision {
 // Getting this backwards would let an economic optimisation quietly defeat a
 // compliance control, which is why affinity is consulted last rather than
 // folded into selection.
-func (r *Router) applyAffinity(ctx context.Context, decision *RoutingDecision, provider providers.LLMProvider) (*RoutingDecision, providers.LLMProvider) {
+func (r *Router) applyAffinity(ctx context.Context, model string, decision *RoutingDecision, provider providers.LLMProvider) (*RoutingDecision, providers.LLMProvider) {
 	d := AffinityFrom(ctx)
 	if !d.Held || decision == nil {
 		return decision, provider
@@ -72,10 +72,22 @@ func (r *Router) applyAffinity(ctx context.Context, decision *RoutingDecision, p
 			"affinity to "+d.Target.Provider+" not honoured: a route rule pins a provider")
 		return decision, provider
 	}
-	return &RoutingDecision{
+	// Affinity moves the provider and never the model, so it must not move
+	// the request to a provider that cannot serve that model (AIQG-149).
+	if model != "" && !providerServesModel(alt, model) {
+		decision.Reasoning = append(decision.Reasoning,
+			"affinity to "+d.Target.Provider+" not honoured: it does not serve "+model)
+		return decision, provider
+	}
+	out := &RoutingDecision{
 		SelectedProvider: d.Target.Provider,
+		SelectedModel:    decision.SelectedModel,
+		ChainPosition:    decision.ChainPosition,
 		EstimatedCost:    decision.EstimatedCost,
+		IntendedProvider: decision.IntendedProvider,
 		Reasoning: append(decision.Reasoning,
 			"affinity: kept on "+d.Target.Provider+" to preserve a warm vendor prompt cache"),
-	}, alt
+	}
+	out.divertedFrom(decision.SelectedProvider)
+	return out, alt
 }

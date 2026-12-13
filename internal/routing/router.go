@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -270,6 +271,16 @@ func (r *Router) Route(ctx context.Context, req *types.ChatRequest) (*types.Rout
 		return nil, nil, err
 	}
 
+	// A selection that entered a fallback-chain tier names the tier's model.
+	// Rewrite the request BEFORE the breaker check and everything after it, so
+	// the breaker admits the target actually being sent, limits are checked
+	// against it, and the provider receives the model it serves (AIQG-149).
+	if decision.SelectedModel != "" && decision.SelectedModel != req.Model {
+		decision.Reasoning = append(decision.Reasoning,
+			"sent model "+decision.SelectedModel+" to "+decision.SelectedProvider+" (requested "+req.Model+")")
+		req.Model = decision.SelectedModel
+	}
+
 	// Authoritative breaker check on the FINAL selection. Candidate filtering
 	// already used the cached state; this call is what owns the half-open
 	// probe, so it happens exactly once per request against exactly one
@@ -278,7 +289,7 @@ func (r *Router) Route(ctx context.Context, req *types.ChatRequest) (*types.Rout
 
 	// Affinity last: it is an economic preference and must never override the
 	// correctness inputs above it.
-	decision, provider = r.applyAffinity(ctx, decision, provider)
+	decision, provider = r.applyAffinity(ctx, req.Model, decision, provider)
 
 	// Initialize metadata tracking
 	metadata := &types.RouterMetadata{
@@ -290,6 +301,12 @@ func (r *Router) Route(ctx context.Context, req *types.ChatRequest) (*types.Rout
 		RequestID:      req.ID,
 		AttemptCount:   1,
 		FallbackUsed:   false,
+		ChainPosition:  decision.ChainPosition,
+	}
+	// The request left the provider it was aimed at: a per-request customer
+	// key belongs to THAT provider and must not follow it here (#291).
+	if decision.IntendedProvider != "" && decision.IntendedProvider != decision.SelectedProvider {
+		metadata.KeyProvider = decision.IntendedProvider
 	}
 
 	// Stamp registry resolution (alias / model fallback) onto the metadata.
@@ -526,6 +543,12 @@ func (r *Router) filterFallbackChain(chain []string, req *types.ChatRequest, ori
 			continue
 		}
 
+		// Fallback keeps the request's model, so only a provider serving it
+		// can take the request (AIQG-149).
+		if !r.ServesModel(providerName, req.Model) {
+			continue
+		}
+
 		filtered = append(filtered, providerName)
 	}
 
@@ -596,6 +619,15 @@ func (r *Router) getProviderForModel(model string) (string, bool) {
 // that was never filled in — that would regress working pins rather than fix
 // the opaque-500 case (#151), which is specifically a NON-empty list that
 // excludes the model.
+// ServesModel reports whether the named provider serves model (true for a
+// provider that declares no model list). A path that changes the provider but
+// cannot change the model — the caller's fallback_config — must only move a
+// request to a provider for which this holds (AIQG-149).
+func (r *Router) ServesModel(provider, model string) bool {
+	p, ok := r.providers[provider]
+	return ok && providerServesModel(p, model)
+}
+
 func providerServesModel(prov providers.LLMProvider, model string) bool {
 	models := prov.GetCapabilities().SupportedModels
 	if len(models) == 0 {
@@ -1409,7 +1441,10 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 			continue
 		}
 		alt, exists := r.providers[name]
-		if !exists {
+		// The reselected provider is sent the request's model unchanged, so
+		// it must serve it; any other alternative would 404 and the event
+		// would claim a move that never served (AIQG-149).
+		if !exists || !providerServesModel(alt, req.Model) {
 			continue
 		}
 		if admitted, st := br.Admit(ctx, r.breakerKeyPrefix(ctx)+breaker.Target(name, req.Model)); !admitted {
@@ -1425,12 +1460,17 @@ func (r *Router) admitOrReselect(ctx context.Context, req *types.ChatRequest, de
 			"ejected": decision.SelectedProvider,
 			"chosen":  name,
 		}).Warn("Breaker ejected the selected provider; routed to an alternative")
-		return &RoutingDecision{
+		out := &RoutingDecision{
 			SelectedProvider: name,
+			SelectedModel:    decision.SelectedModel,
+			ChainPosition:    decision.ChainPosition,
 			EstimatedCost:    decision.EstimatedCost,
+			IntendedProvider: decision.IntendedProvider,
 			Reasoning: append(decision.Reasoning,
-				"breaker ejected "+decision.SelectedProvider+"; routed to "+name),
-		}, alt
+				"breaker ejected "+decision.SelectedProvider+"; routed to "+name+"/"+req.Model),
+		}
+		out.divertedFrom(decision.SelectedProvider)
+		return out, alt
 	}
 
 	noteRefused()
@@ -1464,13 +1504,26 @@ func (r *Router) escapePin(ctx context.Context, req *types.ChatRequest, strategy
 		if prov, tier, ok := r.Tier(chain, 1); ok {
 			r.logger.WithFields(logrus.Fields{"reason": why, "tier": tier.Provider + "/" + tier.Model}).
 				Warn("Pin not honoured; entering the fallback chain")
-			return &RoutingDecision{
+			// The tier's MODEL travels with its provider (AIQG-149). Route
+			// rewrites req.Model from SelectedModel; before that, the caller's
+			// model went to the tier's provider, which 404'd while this reason
+			// claimed the request had moved.
+			dec := &RoutingDecision{
 				SelectedProvider: tier.Provider,
-				Reasoning:        []string{why + "; entered fallback chain at tier 1 (" + tier.Provider + "/" + tier.Model + ")"},
-			}, prov, nil
+				SelectedModel:    tier.Model,
+				ChainPosition:    tier.Position,
+				Reasoning: []string{why + "; entered fallback chain at tier " + strconv.Itoa(tier.Position) +
+					" (" + tier.Provider + "/" + tier.Model + ")"},
+			}
+			dec.divertedFrom(PinnedProviderFrom(ctx))
+			return dec, prov, nil
 		}
 	}
-	return r.routeByStrategyNoting(ctx, req, strategy, why+"; no usable fallback chain, so used "+string(strategy))
+	dec, prov, err := r.routeByStrategyNoting(ctx, req, strategy, why+"; no usable fallback chain, so used "+string(strategy))
+	if dec != nil && dec.SelectedProvider != PinnedProviderFrom(ctx) {
+		dec.divertedFrom(PinnedProviderFrom(ctx))
+	}
+	return dec, prov, err
 }
 
 // constrainedStrategy runs normal selection and then refuses a denied
@@ -1486,12 +1539,16 @@ func (r *Router) constrainedStrategy(ctx context.Context, req *types.ChatRequest
 		if name == denied || !chain.AllowedTarget(name) || !r.isProviderHealthy(ctx, name) {
 			continue
 		}
-		if alt, ok := r.providers[name]; ok {
-			return &RoutingDecision{
+		// No model rewrite exists on this path, so the replacement must serve
+		// the request's model as-is; one that cannot would 404 (AIQG-149).
+		if alt, ok := r.providers[name]; ok && providerServesModel(alt, req.Model) {
+			out := &RoutingDecision{
 				SelectedProvider: name,
 				EstimatedCost:    dec.EstimatedCost,
 				Reasoning:        append(dec.Reasoning, "strategy chose "+denied+", which tenant constraints deny; used "+name),
-			}, alt, nil
+			}
+			out.divertedFrom(denied)
+			return out, alt, nil
 		}
 	}
 	// Nothing permitted. Unlike an ejection — where proceeding is better than

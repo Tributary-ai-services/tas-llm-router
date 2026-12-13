@@ -24,6 +24,34 @@ type RoutingDecision struct {
 
 	// Additional routing context
 	RoutingContext RoutingContext `json:"routing_context"`
+
+	// SelectedModel is the model the selected provider must be sent, when it
+	// differs from the request's. Set when selection entered a route rule's
+	// fallback chain (escapePin): a tier names its own model, and sending the
+	// caller's model to the tier's provider is the AIQG-149 bug — the provider
+	// 404s while the routing reason says the request moved. Route rewrites
+	// req.Model from it. Empty = the request's model.
+	SelectedModel string `json:"selected_model,omitempty"`
+
+	// ChainPosition is the 1-based fallback-chain tier the selection already
+	// entered (0 = none), so a later failure resumes the walk after it rather
+	// than retrying the same tier.
+	ChainPosition int `json:"-"`
+
+	// IntendedProvider is the provider routing wanted before something moved
+	// the request elsewhere — an unusable pin, a denied vendor, an open
+	// breaker, or affinity. Empty when the request goes where it was aimed. A
+	// customer's per-request key was sent for THIS provider and must never be
+	// handed to the one the request was moved to (#291).
+	IntendedProvider string `json:"-"`
+}
+
+// divertedFrom records that the request is leaving provider for another, unless
+// an earlier step already recorded where it was first aimed.
+func (d *RoutingDecision) divertedFrom(provider string) {
+	if d != nil && d.IntendedProvider == "" && provider != "" {
+		d.IntendedProvider = provider
+	}
 }
 
 // RoutingContext contains additional context about the routing decision

@@ -236,7 +236,7 @@ func TestAffinityRedirectsWhenNothingElseObjects(t *testing.T) {
 	ctx := WithAffinity(context.Background(), affinityHeld("anthropic", "claude-haiku-4-5"))
 
 	dec := &RoutingDecision{SelectedProvider: "openai"}
-	got, prov := r.applyAffinity(ctx, dec, r.providers["openai"])
+	got, prov := r.applyAffinity(ctx, "", dec, r.providers["openai"])
 	if got.SelectedProvider != "anthropic" || prov == nil {
 		t.Fatalf("selected %q, want the affine provider", got.SelectedProvider)
 	}
@@ -251,7 +251,7 @@ func TestPinBeatsAffinity(t *testing.T) {
 	ctx := WithAffinity(WithPinnedProvider(context.Background(), "openai"), affinityHeld("anthropic", "m"))
 
 	dec := &RoutingDecision{SelectedProvider: "openai"}
-	got, _ := r.applyAffinity(ctx, dec, r.providers["openai"])
+	got, _ := r.applyAffinity(ctx, "", dec, r.providers["openai"])
 	if got.SelectedProvider != "openai" {
 		t.Fatal("affinity overrode an explicit pin")
 	}
@@ -271,7 +271,7 @@ func TestAffinityYieldsToHealth(t *testing.T) {
 
 	ctx := WithAffinity(context.Background(), affinityHeld("anthropic", "m"))
 	dec := &RoutingDecision{SelectedProvider: "openai"}
-	got, _ := r.applyAffinity(ctx, dec, r.providers["openai"])
+	got, _ := r.applyAffinity(ctx, "", dec, r.providers["openai"])
 	if got.SelectedProvider != "openai" {
 		t.Fatal("affinity sent traffic to an unhealthy provider")
 	}
@@ -287,7 +287,7 @@ func TestAgreementIsRecordedDistinctly(t *testing.T) {
 	r := chainRouter(t)
 	ctx := WithAffinity(context.Background(), affinityHeld("openai", "gpt-4o-mini"))
 	dec := &RoutingDecision{SelectedProvider: "openai"}
-	got, _ := r.applyAffinity(ctx, dec, r.providers["openai"])
+	got, _ := r.applyAffinity(ctx, "", dec, r.providers["openai"])
 	if !reasoningMentions(got.Reasoning, "strategy agreed") {
 		t.Fatalf("reasoning %v does not distinguish agreement from a redirect", got.Reasoning)
 	}
@@ -296,7 +296,7 @@ func TestAgreementIsRecordedDistinctly(t *testing.T) {
 func TestNoAffinityIsInert(t *testing.T) {
 	r := chainRouter(t)
 	dec := &RoutingDecision{SelectedProvider: "openai"}
-	got, prov := r.applyAffinity(context.Background(), dec, r.providers["openai"])
+	got, prov := r.applyAffinity(context.Background(), "", dec, r.providers["openai"])
 	if got != dec || prov == nil {
 		t.Fatal("an absent affinity decision altered routing")
 	}

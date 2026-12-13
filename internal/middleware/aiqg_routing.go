@@ -944,6 +944,20 @@ func StampModel(ctx context.Context, model string) {
 	}
 }
 
+// StampRoutedModel records the model routing actually sent, overwriting the
+// caller's model stamped at ingress. Used when routing changed the model before
+// any attempt (a fallback-chain tier, AIQG-149); requested_model is untouched.
+// Empty is a no-op.
+func StampRoutedModel(ctx context.Context, model string) {
+	r := RoutingFromContext(ctx)
+	if r == nil || model == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.model = model
+}
+
 // StampRequestedModel records the model the caller asked for, before an
 // experiment override swaps it (AIQG-139). First write wins and it is never
 // restamped, so it survives every fallback. Paths that never call it get the

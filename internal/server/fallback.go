@@ -213,7 +213,10 @@ func walkChain[T any](
 	// The routed attempt becomes a hop only once a tier is actually taken: a
 	// chain that never engages is not a fallback.
 	routedHopPending := true
-	for pos := 1; ; pos++ {
+	// Routing may already have entered the chain (an unusable pin starts at a
+	// tier, AIQG-149). Resume after that tier: retrying it would send the
+	// identical request to the target that just failed.
+	for pos := metadata.ChainPosition + 1; ; pos++ {
 		if ctx.Err() != nil {
 			// The caller has gone. ClassifyFailure reads "context canceled" as
 			// a timeout, which would otherwise walk every tier against a dead
@@ -362,6 +365,14 @@ func walkRequestFallback[T any](
 		}
 		provider, exists := s.router.GetProvider(name)
 		if !exists {
+			continue
+		}
+		// fallback_config carries the caller's model to every provider, so a
+		// provider that does not serve it would only 404. Skipped and said so,
+		// never attempted (AIQG-149).
+		if !s.router.ServesModel(name, req.Model) {
+			metadata.RoutingReason = append(metadata.RoutingReason,
+				"skipped fallback to "+name+": it does not serve "+req.Model)
 			continue
 		}
 
