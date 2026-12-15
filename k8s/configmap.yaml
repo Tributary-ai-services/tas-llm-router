@@ -116,7 +116,17 @@ data:
   # Claude Code through the gateway -- so a Claude judge abstains on exactly
   # the traffic we most need scored. o3 is the first measured judge that can
   # score it. Costs $0.70 per 150 judgements against haiku's $0.38.
-  AIQG_JUDGE_MODEL: "o3"
+  #
+  # 2026-12-14 (AIQG-151): OpenAI deprecated o3 and has rejected every judge
+  # call with a 404 since 2026-12-11 17:17 UTC, so nothing was judged for three
+  # days. o4-mini was tried first and is deprecated too (as are o3-mini, gpt-5
+  # and gpt-5-mini, probed 2026-12-14). Replaced by gpt-5.5 (John's choice),
+  # the closest live match to o3 in RESULTS-W2-judge-sweep-full40.md: decides
+  # 94.7% of pairs (o3 95.9%) at 76.1% accuracy (o3 80.1%), $2.02 per 150
+  # judgements against o3's $0.70. Still not a Claude model, so the AIQG-29
+  # property above holds. Before choosing again, probe the model against the
+  # vendor: the gateway's model list still advertises retired models.
+  AIQG_JUDGE_MODEL: "gpt-5.5"
   # TEMPORARY 100% for the EV Motors demo window (John, 2026-12-09): judge
   # every eligible answer so judged-quality minimums clear. REVERT to "20"
   # after Fri 2026-12-18 (AIQG-142). ~$1.10/day at the demo mix.
