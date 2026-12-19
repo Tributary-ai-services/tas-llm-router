@@ -78,7 +78,7 @@ spec:
         # flow_id attribution (#252). That is TEST-3's lesson and OPS-14's
         # hazard: a merged PR pinning the previous image is a loaded gun
         # pointed at the one that replaced it.
-        image: llm-router:5.133.0@sha256:2d70a9881409549d72e85143c12d9b10c0e3925fb3141db74e45ce7bc4037291
+        image: llm-router:5.134.0@sha256:9a058038b5eb6e5a3eae782f1fed525d75c62d15deb00c6facc37dadeeb69751
         imagePullPolicy: Always
         ports:
         - containerPort: 8086
@@ -106,6 +106,17 @@ spec:
               fieldPath: status.podIP
         # Strict-mode override — wins over the AIQG_STRICT value in
         # the ConfigMap (which is "false" for the internal Deployment).
+        # Content topic (Plan #24 1b, aether-shared data-models/aiqg/content-message.md):
+        # the text of exchanges whose use_case label starts with a listed
+        # prefix, published asynchronously for aiqg-dashboard-be's label
+        # worker. On this (customer-facing) gateway only, not the shared
+        # ConfigMap, so the internal gateway never publishes text. A full
+        # buffer drops and counts (aiqg_content_publish_total{outcome=
+        # "dropped_full"}); it never adds latency. Empty prefixes = off.
+        - name: AIQG_CONTENT_TOPIC
+          value: tas.aiqg.content.v1
+        - name: AIQG_CONTENT_USE_CASE_PREFIXES
+          value: loc.
         - name: AIQG_STRICT
           value: "true"
         # Shared token store with the internal Deployment.
