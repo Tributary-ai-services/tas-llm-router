@@ -503,8 +503,34 @@ var WorkloadFeaturesTripped = prometheus.NewGauge(
 	},
 )
 
+// ContentPublishTotal counts the content-topic decisions (Plan #24 1b): one
+// increment per completed AIQG response that reached the publisher, by outcome.
+// "dropped_full" is the one to alert on — the publisher never waits for Kafka,
+// so a full buffer drops the message instead of slowing the request, and the
+// label worker then has a gap it cannot see on its own.
+var ContentPublishTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "aiqg_content_publish_total",
+		Help: "Content-topic messages by outcome (queued/dropped_full/send_error/not_selected/not_attributed/no_event_id/empty/stream_error).",
+	},
+	[]string{"outcome"},
+)
+
+// Outcome label values for ContentPublishTotal.
+const (
+	ContentQueued        = "queued"
+	ContentDroppedFull   = "dropped_full"
+	ContentSendError     = "send_error"
+	ContentNotSelected   = "not_selected"
+	ContentNotAttributed = "not_attributed"
+	ContentNoEventID     = "no_event_id"
+	ContentEmpty         = "empty"
+	ContentStreamError   = "stream_error"
+)
+
 func init() {
 	Registry.MustRegister(
+		ContentPublishTotal,
 		EventsEmittedTotal,
 		EmitDurationSeconds,
 		ScanFindingsTotal,
@@ -549,6 +575,11 @@ func seed() {
 		for _, severity := range []string{"low", "medium", "high", "critical"} {
 			ScanFindingsTotal.WithLabelValues(direction, severity).Add(0)
 		}
+	}
+	// Seeded so a "dropped_full" alert has a series to evaluate before the
+	// first drop, rather than reading "no data" as healthy.
+	for _, o := range []string{ContentQueued, ContentDroppedFull, ContentSendError} {
+		ContentPublishTotal.WithLabelValues(o).Add(0)
 	}
 }
 

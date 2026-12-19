@@ -284,6 +284,13 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 	bundleResolution := &bundleResolutionHolder{res: policy.Default()}
 	ctx = withBundleResolution(ctx, bundleResolution)
 
+	// The request's TAS-Labels, for handlers that act on them after the
+	// response (the content publisher selects on use_case, Plan #24 1b).
+	// A copy, so nothing downstream can mutate what the event will carry.
+	if len(parsed.Labels) > 0 {
+		ctx = WithRequestLabels(ctx, copyStringMap(parsed.Labels))
+	}
+
 	// Holder for an optional shadow payload-reduction measurement, filled
 	// by the completion handler's goroutine and read by the deferred emit.
 	reductionMeasurement := &reductionMeasurementHolder{}
@@ -844,6 +851,22 @@ func withResolvedTenant(ctx context.Context, tenantID string) context.Context {
 func ResolvedTenantFromContext(ctx context.Context) string {
 	t, _ := ctx.Value(resolvedTenantCtxKey{}).(string)
 	return t
+}
+
+type requestLabelsCtxKey struct{}
+
+// WithRequestLabels stores a request's labels on ctx. The middleware calls it;
+// it is exported for handler tests.
+func WithRequestLabels(ctx context.Context, labels map[string]string) context.Context {
+	return context.WithValue(ctx, requestLabelsCtxKey{}, labels)
+}
+
+// RequestLabelsFromContext returns the request's validated TAS-Labels, or nil
+// when there were none or the request is not on the AIQG path. Callers must
+// treat the map as read-only.
+func RequestLabelsFromContext(ctx context.Context) map[string]string {
+	m, _ := ctx.Value(requestLabelsCtxKey{}).(map[string]string)
+	return m
 }
 
 // ExpectReductionMeasurement signals that a shadow measurement goroutine has
