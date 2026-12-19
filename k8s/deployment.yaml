@@ -56,7 +56,7 @@ spec:
 
       containers:
       - name: llm-router
-        image: llm-router:5.133.0@sha256:2d70a9881409549d72e85143c12d9b10c0e3925fb3141db74e45ce7bc4037291
+        image: llm-router:5.134.0@sha256:9a058038b5eb6e5a3eae782f1fed525d75c62d15deb00c6facc37dadeeb69751
         imagePullPolicy: Always
         ports:
         - containerPort: 8086

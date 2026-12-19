@@ -153,11 +153,3 @@ data:
   AIQG_KAFKA_BROKERS: "kafka-shared.tas-shared:9092"
   AIQG_KAFKA_TOPIC: "tas.aiqg.events.v1"
 
-  # Content topic (Plan #24 1b, aether-shared data-models/aiqg/content-message.md):
-  # the text of exchanges whose use_case label starts with a listed prefix,
-  # published asynchronously for aiqg-dashboard-be's label worker. Never on
-  # the request path: a full buffer drops and counts
-  # (aiqg_content_publish_total{outcome="dropped_full"}). Customer text, so
-  # 72h retention on the topic. Empty prefixes = off.
-  AIQG_CONTENT_TOPIC: "tas.aiqg.content.v1"
-  AIQG_CONTENT_USE_CASE_PREFIXES: "loc."
