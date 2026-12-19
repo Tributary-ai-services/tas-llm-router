@@ -91,6 +91,9 @@ type Server struct {
 	// judge runs the LLM-as-judge quality layer off the hot path. Nil when
 	// judging is disabled.
 	judge *judgeRunner
+	// content publishes selected exchanges' text to the content topic for
+	// the label worker (Plan #24 1b). Nil when off.
+	content *contentPublisher
 
 	// promptCacheDefault is the gateway-wide default prompt-cache mode, parsed
 	// once from config at construction so applyPromptCacheMode never re-parses
@@ -327,6 +330,11 @@ type AIQGServerConfig struct {
 	// Kafka block — read when EmitterType is "kafka" or "both".
 	// Brokers takes a list ("host:9092,host:9092") via env override.
 	Kafka AIQGKafkaConfig `yaml:"kafka"`
+
+	// Content topic (Plan #24 1b): the text of exchanges a labeling model
+	// selects, published asynchronously for the label worker. Uses the Kafka
+	// brokers above. Off unless a topic and a use-case prefix are set.
+	Content AIQGContentConfig `yaml:"content"`
 
 	// ResponseCache is the C1 exact-match response cache (docs/AIQG-CACHING.md).
 	ResponseCache AIQGResponseCacheConfig `yaml:"response_cache"`
@@ -939,6 +947,10 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 				"shadow_pct":  config.AIQG.ShadowEvalPct,
 			}).Info("AIQG LLM-as-judge enabled")
 		}
+
+		// Content topic for the label worker (Plan #24 1b). Never on the
+		// request path: publishing is asynchronous and drops when full.
+		server.content = newContentPublisher(config.AIQG.Content, config.AIQG.Kafka.Brokers, logger)
 	}
 
 	return server, nil
@@ -1014,6 +1026,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	// Flush + close any Kafka producer underneath the AIQG emitter
 	// chain. Walks the MultiEmitter to find KafkaEmitter instances.
 	closeAIQGEmitter(s.aiqgEmitter, s.logger)
+	s.content.close()
 
 	return s.httpServer.Shutdown(ctx)
 }
@@ -2278,6 +2291,9 @@ func (s *Server) handleNonStreamingCompletion(w http.ResponseWriter, r *http.Req
 	// AIQG LLM-as-judge (§6.6): fire a sampled, async quality score off the
 	// hot path. No-op when judging is disabled / unsampled / not AIQG.
 	s.judge.maybeJudge(r.Context(), w, req, resp)
+	// Content topic (Plan #24 1b): hand the exchange to the label worker.
+	// Asynchronous and bounded; never waits on Kafka.
+	s.content.maybePublish(r.Context(), w, req, resp)
 
 	// AIQG C1: store the post-outbound-scan response for the next equivalent
 	// request. Runs before RouterMetadata is attached so the cached body carries
@@ -2797,6 +2813,7 @@ func (s *Server) handleStreamingCompletion(w http.ResponseWriter, r *http.Reques
 	// because no response text survived the stream. Same sampling, exclusions
 	// and attribution as the non-streaming call site.
 	s.judge.maybeJudgeStream(r.Context(), w, req, buf)
+	s.content.maybePublishStream(r.Context(), w, req, buf)
 }
 
 // calculateRetryDelay calculates delay for retry attempts

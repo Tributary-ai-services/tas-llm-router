@@ -240,3 +240,24 @@ func TestAIQG_NoLabelsOmitsField(t *testing.T) {
 		t.Errorf("labels key present without header: %s", b)
 	}
 }
+
+// The content publisher (Plan #24 1b) selects on the request's labels after
+// the response, from the context: the header itself is stripped before the
+// vendor call, so the context is the only place they survive.
+func TestAIQG_LabelsReachHandlerContext(t *testing.T) {
+	var got map[string]string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = RequestLabelsFromContext(r.Context())
+	})
+	mw := NewAIQG(AIQGConfig{Logger: silentLogger(), Emitter: &events.MemoryEmitter{}})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req.Header.Set("TAS-Auth", "tas_qg_live_abc")
+	req.Header.Set("Authorization", "Bearer sk")
+	req.Header.Set("TAS-Labels", "use_case=loc.training.course-text; target_locale=fr-CA")
+	mw(next).ServeHTTP(httptest.NewRecorder(), req)
+
+	if got["use_case"] != "loc.training.course-text" || got["target_locale"] != "fr-CA" {
+		t.Fatalf("labels on ctx = %v", got)
+	}
+}

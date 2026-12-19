@@ -61,6 +61,15 @@ type RegistryConfig struct {
 // MVP Tokens is a small in-process list; production deployments swap
 // to a backend-client Resolver against aiqg-dashboard-be once that
 // service ships.
+// AIQGContentFileConfig is the content-topic block (Plan #24 1b); see
+// server.AIQGContentConfig.
+type AIQGContentFileConfig struct {
+	Topic           string   `yaml:"topic"`
+	UseCasePrefixes []string `yaml:"use_case_prefixes"`
+	BufferSize      int      `yaml:"buffer_size"`
+	MaxFieldBytes   int      `yaml:"max_field_bytes"`
+}
+
 type AIQGConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Strict  bool   `yaml:"strict"`
@@ -115,6 +124,10 @@ type AIQGConfig struct {
 	// returns streaming to being invisible to the judge.
 	// Env: AIQG_STREAM_BUFFER_MAX_BYTES.
 	StreamBufferMaxBytes int `yaml:"stream_buffer_max_bytes"`
+	// Content topic (Plan #24 1b). Env: AIQG_CONTENT_TOPIC,
+	// AIQG_CONTENT_USE_CASE_PREFIXES (comma-separated, e.g. "loc."),
+	// AIQG_CONTENT_BUFFER_SIZE, AIQG_CONTENT_MAX_FIELD_BYTES.
+	Content AIQGContentFileConfig `yaml:"content"`
 	// ShadowEvalPct (0–100) is the fraction of CONTROL-arm experiment samples
 	// to pairwise shadow-eval — replay through each variant offline + judge
 	// head-to-head. Costs ~2× per shadow sample, so default 0 (off; opt-in).
@@ -1356,6 +1369,22 @@ func (c *Config) loadFromEnv() {
 			c.AIQG.StreamBufferMaxBytes = n
 		}
 	}
+	if t := os.Getenv("AIQG_CONTENT_TOPIC"); t != "" {
+		c.AIQG.Content.Topic = t
+	}
+	if p := os.Getenv("AIQG_CONTENT_USE_CASE_PREFIXES"); p != "" {
+		c.AIQG.Content.UseCasePrefixes = splitCommaTrim(p)
+	}
+	if b := os.Getenv("AIQG_CONTENT_BUFFER_SIZE"); b != "" {
+		if n, err := strconv.Atoi(b); err == nil {
+			c.AIQG.Content.BufferSize = n
+		}
+	}
+	if b := os.Getenv("AIQG_CONTENT_MAX_FIELD_BYTES"); b != "" {
+		if n, err := strconv.Atoi(b); err == nil {
+			c.AIQG.Content.MaxFieldBytes = n
+		}
+	}
 	if p := os.Getenv("AIQG_SHADOW_EVAL_PCT"); p != "" {
 		if n, err := strconv.Atoi(p); err == nil {
 			c.AIQG.ShadowEvalPct = n
@@ -1758,6 +1787,12 @@ func (c *Config) ToAIQGServerConfig() *server.AIQGServerConfig {
 		Kafka: server.AIQGKafkaConfig{
 			Brokers: c.AIQG.Kafka.Brokers,
 			Topic:   c.AIQG.Kafka.Topic,
+		},
+		Content: server.AIQGContentConfig{
+			Topic:           c.AIQG.Content.Topic,
+			UseCasePrefixes: append([]string(nil), c.AIQG.Content.UseCasePrefixes...),
+			BufferSize:      c.AIQG.Content.BufferSize,
+			MaxFieldBytes:   c.AIQG.Content.MaxFieldBytes,
 		},
 		ResponseCache: server.AIQGResponseCacheConfig{
 			Enabled:               c.AIQG.ResponseCache.Enabled,
