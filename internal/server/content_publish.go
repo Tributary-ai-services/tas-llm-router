@@ -154,6 +154,17 @@ func (cp *contentPublisher) publishCompleted(ctx context.Context, w http.Respons
 		m.Vendor, m.Model, m.FinishReason = snap.Vendor, snap.Model, snap.FinishReason
 	}
 	m.Cap(cp.maxField)
+	// The effective flow id is only known once the response event is built,
+	// which happens in the AIQG middleware's deferred path after this handler
+	// returns (the linked tier needs a linkage-store lookup). So under the
+	// middleware the publish waits for that; without it (no event, so no flow
+	// to agree with) it goes now.
+	if middleware.OnEventEmitted(ctx, func(ev middleware.EmittedEvent) {
+		m.FlowID = ev.FlowID
+		cp.pub.Publish(m)
+	}) {
+		return
+	}
 	cp.pub.Publish(m)
 }
 

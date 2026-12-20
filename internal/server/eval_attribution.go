@@ -39,8 +39,14 @@ type evalAttribution struct {
 	ExperimentVariant string
 	Workflow          string
 
-	// Path is metrics.SpendPathJudge or metrics.SpendPathShadowReplay — the
-	// same label the spend counters use, so metric and event agree.
+	// Labels ride on the emitted event as data.labels — their own namespace,
+	// so they never overwrite a built-in field. The label judge records which
+	// labeling model asked for the call (Plan #24 1e); nil for the others.
+	Labels map[string]string
+
+	// Path is metrics.SpendPathJudge, SpendPathShadowReplay or
+	// SpendPathLabelJudge — the same label the spend counters use, so metric
+	// and event agree.
 	Path string
 }
 
@@ -121,6 +127,7 @@ func (jr *judgeRunner) emitEvalEvent(ctx context.Context, a *evalAttribution, ve
 		syntheticEvalRequest(),
 		events.AIQGHeadersView{
 			SourceApp: a.SourceApp,
+			Labels:    a.Labels,
 			Synthetic: true,
 			Workflow:  a.Workflow,
 		},

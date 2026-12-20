@@ -91,6 +91,12 @@ type Server struct {
 	// judge runs the LLM-as-judge quality layer off the hot path. Nil when
 	// judging is disabled.
 	judge *judgeRunner
+	// evalRunner serves POST /internal/aiqg/eval/complete (Plan #24 1e): the
+	// label worker's judge calls, made through the gateway so they get BYOK,
+	// spend metering and a synthetic eval event. Nil, with evalAuthToken
+	// empty, leaves the route unmounted.
+	evalRunner    *judgeRunner
+	evalAuthToken string
 	// content publishes selected exchanges' text to the content topic for
 	// the label worker (Plan #24 1b). Nil when off.
 	content *contentPublisher
@@ -948,6 +954,16 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 			}).Info("AIQG LLM-as-judge enabled")
 		}
 
+		// Internal evaluation endpoint for the label worker (Plan #24 1e).
+		// Needs the internal auth token to be callable at all, so without it
+		// the route is not mounted.
+		if config.AIQG.DashboardInternalAuthToken != "" {
+			server.evalRunner = newEvalRunner(router, server.aiqgEmitter, config.AIQG.Region, server.credResolver, logger)
+			if server.evalRunner != nil {
+				server.evalAuthToken = config.AIQG.DashboardInternalAuthToken
+			}
+		}
+
 		// Content topic for the label worker (Plan #24 1b). Never on the
 		// request path: publishing is asynchronous and drops when full.
 		server.content = newContentPublisher(config.AIQG.Content, config.AIQG.Kafka.Brokers, logger)
@@ -1127,6 +1143,13 @@ func (s *Server) setupRoutes() *mux.Router {
 	// Bypass token management endpoints
 	if s.bypassHandler != nil {
 		s.bypassHandler.RegisterRoutes(r)
+	}
+
+	// Internal evaluation endpoint (Plan #24 1e). Unwrapped by AIQG on
+	// purpose: this is the gateway's own evaluation spend, not tenant traffic,
+	// and it is emitted as a synthetic eval event instead.
+	if s.evalRunner != nil && s.evalAuthToken != "" {
+		r.HandleFunc(evalCompletePath, s.handleEvalComplete).Methods("POST")
 	}
 
 	// Health check endpoint (no /v1 prefix)

@@ -145,3 +145,15 @@ func TestPublishAfterCloseIsRefused(t *testing.T) {
 		t.Fatal("publish accepted after close")
 	}
 }
+
+// flow_id is additive: present when set, absent (omitempty) when not.
+func TestFlowIDWireShape(t *testing.T) {
+	b, _ := json.Marshal(Message{ResponseEventID: "e", FlowID: "flow-1"})
+	if !strings.Contains(string(b), `"flow_id":"flow-1"`) {
+		t.Fatalf("flow_id missing: %s", b)
+	}
+	b, _ = json.Marshal(Message{ResponseEventID: "e"})
+	if strings.Contains(string(b), "flow_id") {
+		t.Fatalf("empty flow_id must be omitted: %s", b)
+	}
+}

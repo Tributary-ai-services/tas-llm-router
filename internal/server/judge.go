@@ -605,33 +605,101 @@ func (rc *routerCompletion) Complete(ctx context.Context, model, system, user st
 			{Role: "user", Content: user},
 		},
 	}
-	meta, provider, err := rc.router.Route(ctx, req)
-	if err != nil {
+	res, err := completeEval(ctx, rc.router, rc.runner, req, nil)
+	var stage *evalStageError
+	switch {
+	case errors.Is(err, errEvalSkippedBYOK):
+		return "", err
+	case errors.As(err, &stage) && stage.stage == evalStageRoute:
 		metrics.JudgeCallsTotal.WithLabelValues(metrics.JudgeRouteFailed).Inc()
-		return "", fmt.Errorf("judge route: %w", err)
+		return "", fmt.Errorf("judge route: %w", stage.err)
+	case errors.As(err, &stage):
+		// No usage is recoverable from a failed call, so this counts as an
+		// attempt only. A provider that bills partial work on error would be
+		// invisible here — an accepted floor, not a claim of completeness.
+		metrics.JudgeCallsTotal.WithLabelValues(metrics.JudgeProviderFailed).Inc()
+		return "", fmt.Errorf("judge completion: %w", stage.err)
+	case err != nil:
+		return "", err
+	}
+	countJudge(res.Vendor, res.Model, res.Resp.Usage)
+	// Per-tenant attribution for the same spend the counters just recorded.
+	rc.runner.emitEvalEvent(ctx, evalAttributionFrom(ctx), res.Vendor, res.Model, res.Resp.Usage, finishReasonOf(res.Resp))
+	return extractResponseContent(res.Resp), nil
+}
+
+// evalStage names where an evaluation call failed, because the two failures
+// are counted differently: a route failure never reached a vendor, a provider
+// failure did.
+type evalStage string
+
+const (
+	evalStageRoute    evalStage = "route"
+	evalStageProvider evalStage = "provider"
+)
+
+// evalStageError wraps a failure of one evaluation call with its stage.
+type evalStageError struct {
+	stage evalStage
+	err   error
+}
+
+func (e *evalStageError) Error() string { return string(e.stage) + ": " + e.err.Error() }
+func (e *evalStageError) Unwrap() error { return e.err }
+
+// errEvalVendorExcluded reports that routing selected a vendor the caller
+// excluded, so no vendor call was made. Vendor is the provider name routing
+// picked.
+type errEvalVendorExcluded struct{ Vendor string }
+
+func (e *errEvalVendorExcluded) Error() string {
+	return "aiqg eval: routed vendor " + e.Vendor + " is excluded by the caller"
+}
+
+// evalCompletion is one completed evaluation call: the response, and the
+// vendor/model it billed under (the pricing key).
+type evalCompletion struct {
+	Resp   *types.ChatResponse
+	Vendor string
+	Model  string
+}
+
+// completeEval is the shared body of every gateway-initiated evaluation call
+// (the sampled judge and the internal eval endpoint): route the request, refuse
+// an excluded vendor, decide whose key pays, then call the vendor.
+//
+// Order matters, and each step returns before ChatCompletion when it refuses:
+// a vendor exclusion and a BYOK skip must cost nothing and must not read as a
+// provider failure. Accounting is left to the caller, because the judge and the
+// label judge are counted under different paths and metrics.
+//
+// excludeVendors is compared case-insensitively against the lower-cased
+// provider name. nil excludes nothing.
+func completeEval(ctx context.Context, router *routing.Router, runner *judgeRunner, req *types.ChatRequest, excludeVendors []string) (evalCompletion, error) {
+	meta, provider, err := router.Route(ctx, req)
+	if err != nil {
+		return evalCompletion{}, &evalStageError{stage: evalStageRoute, err: err}
+	}
+	vendor := provider.GetProviderName()
+	lv := strings.ToLower(vendor)
+	for _, x := range excludeVendors {
+		if strings.ToLower(strings.TrimSpace(x)) == lv {
+			return evalCompletion{}, &errEvalVendorExcluded{Vendor: lv}
+		}
 	}
 	// Whose key pays for this call. Resolved only now, because the key is
 	// per-(tenant, vendor) and the vendor is not known until Route has picked
 	// a provider. Returning before ChatCompletion means a skip never counts as
 	// a provider failure — nothing was called.
-	dec := rc.runner.resolveEvalKey(ctx, evalAttributionFrom(ctx), provider.GetProviderName())
+	dec := runner.resolveEvalKey(ctx, evalAttributionFrom(ctx), vendor)
 	if dec.skip {
-		return "", errEvalSkippedBYOK
+		return evalCompletion{}, errEvalSkippedBYOK
 	}
-	ctx = dec.ctx
-	resp, err := provider.ChatCompletion(ctx, req)
+	resp, err := provider.ChatCompletion(dec.ctx, req)
 	if err != nil {
-		// No usage is recoverable from a failed call, so this counts as an
-		// attempt only. A provider that bills partial work on error would be
-		// invisible here — an accepted floor, not a claim of completeness.
-		metrics.JudgeCallsTotal.WithLabelValues(metrics.JudgeProviderFailed).Inc()
-		return "", fmt.Errorf("judge completion: %w", err)
+		return evalCompletion{}, &evalStageError{stage: evalStageProvider, err: err}
 	}
-	vendor, billedModel := provider.GetProviderName(), effectiveModel(meta, req.Model)
-	countJudge(vendor, billedModel, resp.Usage)
-	// Per-tenant attribution for the same spend the counters just recorded.
-	rc.runner.emitEvalEvent(ctx, evalAttributionFrom(ctx), vendor, billedModel, resp.Usage, finishReasonOf(resp))
-	return extractResponseContent(resp), nil
+	return evalCompletion{Resp: resp, Vendor: vendor, Model: effectiveModel(meta, req.Model)}, nil
 }
 
 // countJudge records what one judge call billed. Usage comes from the
