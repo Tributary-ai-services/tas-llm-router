@@ -45,6 +45,11 @@ type Message struct {
 	SourceApp       string `json:"source_app,omitempty"`
 	Vendor          string `json:"vendor,omitempty"`
 	Model           string `json:"model,omitempty"`
+	// FlowID is the effective flow id stamped on the response event
+	// (TAS-Flow-Id, else traceparent trace id, else the linked/anchor flow),
+	// so the worker can group a pipeline's exchanges without a join. Empty
+	// when the event carries no flow. Additive; the schema name is unchanged.
+	FlowID string `json:"flow_id,omitempty"`
 	// Labels are the request's TAS-Labels, verbatim. The worker selects the
 	// labeling model and its cell from these (use_case, target_locale,
 	// content_type, risk).

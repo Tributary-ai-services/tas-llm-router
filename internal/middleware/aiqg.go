@@ -367,6 +367,10 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 		emitter = events.NoopEmitter{}
 	}
 
+	// Handlers that need what the built event carries (the content topic's
+	// effective flow id) register here; the deferred emit below fires them.
+	ctx, emitted := withEmittedHooks(ctx)
+
 	// Defers fire LIFO: emit runs AFTER StampComplete so the snapshot
 	// it builds includes the response_complete_at timestamp. The
 	// routing sidecar is read at the same moment, so any vendor/model
@@ -441,6 +445,12 @@ func handleAIQG(cfg AIQGConfig, next http.Handler, w http.ResponseWriter, r *htt
 			cfg.Logger.WithError(err).Warn("AIQG event emission failed")
 		}
 		observeToolCalls(cfg.ToolCalls, routing, respEnv)
+
+		ev := EmittedEvent{ResponseEventID: respEventID}
+		if ac := respEnv.Data.AgentContext; ac != nil {
+			ev.FlowID = ac.FlowID
+		}
+		emitted.fire(ev)
 	}()
 	defer instrumentation.StampComplete(ctx)
 

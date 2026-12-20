@@ -192,7 +192,7 @@ var JudgeTokensTotal = prometheus.NewCounterVec(
 var UnbilledSpendUSDTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "aiqg_unbilled_spend_usd_total",
-		Help: "USD spent on gateway-initiated evaluation calls, by path (judge/shadow_replay).",
+		Help: "USD spent on gateway-initiated evaluation calls, by path (judge/shadow_replay/label_judge).",
 	},
 	[]string{"path"},
 )
@@ -224,6 +224,10 @@ const (
 const (
 	SpendPathJudge        = "judge"
 	SpendPathShadowReplay = "shadow_replay"
+	// SpendPathLabelJudge is a label-worker judgement (Plan #24 1e): an LLM
+	// grading one published exchange against a labeling model, requested by
+	// aiqg-dashboard-be through POST /internal/aiqg/eval/complete.
+	SpendPathLabelJudge = "label_judge"
 )
 
 // JudgeExcludedTotal counts responses that reached the judge decision point and
@@ -358,7 +362,7 @@ const (
 var EvalEventsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "aiqg_eval_events_total",
-		Help: "AIQG events emitted for gateway evaluation calls, by path (judge/shadow_replay).",
+		Help: "AIQG events emitted for gateway evaluation calls, by path (judge/shadow_replay/label_judge).",
 	},
 	[]string{"path"},
 )

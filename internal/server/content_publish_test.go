@@ -141,3 +141,38 @@ func TestContentConfigActive(t *testing.T) {
 		t.Error("topic + prefix should be on")
 	}
 }
+
+// Plan #24 1e: the message carries the response event's effective flow id,
+// which is only known once the middleware has built the event — so under the
+// middleware the publish waits for it.
+func TestContentPublishCarriesEffectiveFlowID(t *testing.T) {
+	cp, rp := newTestPublisher()
+	w := httptest.NewRecorder()
+	w.Header().Set("TAS-Response-Event-Id", "resp-flow")
+	labels := map[string]string{"use_case": "loc.training.course-text"}
+	ctx, fire := middleware.WithEmittedHooksForTest(locCtx(labels))
+
+	cp.maybePublish(ctx, w, locReq(), locResp("Autonomie"))
+	if len(rp.got) != 0 {
+		t.Fatalf("published before the event was built: %d", len(rp.got))
+	}
+	fire(middleware.EmittedEvent{ResponseEventID: "resp-flow", FlowID: "flow-42"})
+
+	if len(rp.got) != 1 {
+		t.Fatalf("published %d messages, want 1", len(rp.got))
+	}
+	if rp.got[0].FlowID != "flow-42" {
+		t.Errorf("flow_id = %q, want flow-42", rp.got[0].FlowID)
+	}
+}
+
+// Outside the middleware there is no event to agree with: publish now, no flow.
+func TestContentPublishWithoutMiddlewareHasNoFlowID(t *testing.T) {
+	cp, rp := newTestPublisher()
+	w := httptest.NewRecorder()
+	w.Header().Set("TAS-Response-Event-Id", "resp-2")
+	cp.maybePublish(locCtx(map[string]string{"use_case": "loc.x"}), w, locReq(), locResp("Autonomie"))
+	if len(rp.got) != 1 || rp.got[0].FlowID != "" {
+		t.Fatalf("got %+v, want one message with no flow_id", rp.got)
+	}
+}
