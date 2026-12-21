@@ -352,15 +352,18 @@ func walkRequestFallback[T any](
 	// fallback. Read straight from the context, independent of the
 	// route-rule execution switch, because constraints are compliance and
 	// the switch only gates the rule's own chain and limits.
-	cons := routing.ChainFrom(ctx)
-
 	for _, name := range s.requestFallbackProviders(metadata) {
 		if contains(metadata.FailedProviders, name) {
 			continue
 		}
-		if !cons.AllowedTarget(name) {
+		if !routing.ChainFrom(ctx).AllowedTarget(name) {
 			metadata.RoutingReason = append(metadata.RoutingReason,
 				"skipped fallback to "+name+": denied by this tenant's routing constraints")
+			continue
+		}
+		if ok, why := s.router.Allowed(ctx, name, req.Model); !ok {
+			metadata.RoutingReason = append(metadata.RoutingReason,
+				"skipped fallback to "+name+": "+why)
 			continue
 		}
 		provider, exists := s.router.GetProvider(name)

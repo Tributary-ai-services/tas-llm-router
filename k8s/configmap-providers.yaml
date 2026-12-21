@@ -36,6 +36,9 @@ data:
         display_name: Ollama
         base_url: http://ollama.tas-shared.svc.cluster.local:11434/v1
         api_key: ollama               # Ollama ignores it; a key is required by the loader
+        # Our own cluster (Plan #24 2c, D8): Chinese-origin weights we host
+        # ourselves are allowed; a China-hosted endpoint would be denied.
+        hosting: {region: tas-cluster, jurisdiction: SELF}
         models:
           - name: "qwen2.5:0.5b"
         pricing:

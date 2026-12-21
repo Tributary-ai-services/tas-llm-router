@@ -105,8 +105,10 @@ func (r *Router) routeBySelection(ctx context.Context, req *types.ChatRequest, w
 	eligible := func(name string) bool {
 		// A weighted arm or priced candidate that does not serve the model
 		// would be sent a model it 404s on; it is never eligible.
-		return chain.AllowedTarget(name) && r.isProviderHealthy(ctx, name) && gated[name] &&
-			r.ServesModel(name, req.Model)
+		if ok, _ := r.allowedBy(chain, name, req.Model); !ok {
+			return false
+		}
+		return r.isProviderHealthy(ctx, name) && gated[name] && r.ServesModel(name, req.Model)
 	}
 
 	switch sc.Selection.Strategy {

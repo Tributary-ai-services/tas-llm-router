@@ -383,6 +383,7 @@ func registerProviders(router *routing.Router, cfg *config.Config, logger *logru
 			return err
 		}
 		router.RegisterProvider(rp.Name, p)
+		router.SetHosting(rp.Name, rp.Hosting)
 		// Declared prices become the cost table's rates for this name, so
 		// every accounting path (events, metrics, judge spend) prices the
 		// vendor without code. Legacy entries keep the in-binary table.
@@ -404,6 +405,8 @@ func registerProviders(router *routing.Router, cfg *config.Config, logger *logru
 			"models":          len(rp.Models),
 			"unpriced_models": unpriced,
 			"features":        rp.Features,
+			"jurisdiction":    rp.Hosting.Jurisdiction,
+			"region":          rp.Hosting.Region,
 		}).Info("Provider registered")
 		providersRegistered++
 	}

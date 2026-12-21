@@ -53,9 +53,8 @@ func (s *Server) resolveAffinity(r *http.Request, req *types.ChatRequest) (*http
 		return r, affinity.Decision{}
 	}
 
-	chain := routing.ChainFrom(r.Context())
 	usable := func(provider string) bool {
-		if !chain.AllowedTarget(provider) {
+		if ok, _ := s.router.Allowed(r.Context(), provider, req.Model); !ok {
 			return false // compliance outranks economics, always
 		}
 		return s.router.ProviderHealthy(r.Context(), provider)

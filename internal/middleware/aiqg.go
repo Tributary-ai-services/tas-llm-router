@@ -1484,6 +1484,15 @@ func ResolvedControls(ctx context.Context) *resilience.Controls {
 // ResolvedFallback returns the matched rule's failover chain and the tenant's
 // constraints. Constraints may be present with no chain — they bound routing
 // whether or not a rule configured failover.
+// ResolvedProviders returns the resolved bundle's provider allowlist, or nil.
+func ResolvedProviders(ctx context.Context) *resilience.ProviderPolicy {
+	holder, _ := ctx.Value(bundleResolutionCtxKey{}).(*bundleResolutionHolder)
+	if holder == nil {
+		return nil
+	}
+	return holder.get().Providers
+}
+
 func ResolvedFallback(ctx context.Context) (*resilience.Fallback, *resilience.Constraints) {
 	holder, _ := ctx.Value(bundleResolutionCtxKey{}).(*bundleResolutionHolder)
 	if holder == nil {

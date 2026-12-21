@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	resilience "github.com/Tributary-ai-services/aether-shared/go-aiqg-resilience"
+
 	"github.com/tributary-ai/llm-router-waf/internal/providers"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 )
@@ -44,6 +46,12 @@ type ProviderEntry struct {
 	Models       []types.ModelInfo          `yaml:"models"`
 	Pricing      map[string]ModelPrice      `yaml:"pricing"`
 	Capabilities providers.FeatureOverrides `yaml:"capabilities"`
+	// Hosting is where this endpoint runs (Plan #24 2c, D8): region and the
+	// jurisdiction whose law governs it ("US", "CN", or "SELF" for our own
+	// hosting). A bundle's provider allowlist matches on it, and endpoints in
+	// a default-denied jurisdiction (CN) are refused unless explicitly
+	// allowed. Deployment fact, declared here and never by a bundle.
+	Hosting resilience.Hosting `yaml:"hosting"`
 }
 
 // ModelPrice is a declared per-model rate, USD per 1,000 tokens. Both fields
@@ -73,6 +81,9 @@ type ResolvedProvider struct {
 	// Priced maps model name -> declared rate, for registration into the
 	// cost table. Empty for legacy entries.
 	Priced map[string][2]float64
+	// Hosting is the endpoint's declared location (see ProviderEntry).
+	// Legacy openai/anthropic entries are US.
+	Hosting resilience.Hosting
 }
 
 // providerNameRE keeps names safe as metric label values, event fields and
@@ -101,6 +112,7 @@ func (c *Config) ResolvedProviders() ([]ResolvedProvider, error) {
 			Name: "openai", Kind: providers.KindOpenAI, BaseURL: o.BaseURL,
 			APIKey: o.APIKey, OrgID: o.OrgID, Timeout: o.Timeout, Models: o.Models,
 			Features: providers.NativeFeatures(providers.KindOpenAI), Legacy: true,
+			Hosting: legacyHosting,
 		}, "providers.openai"); err != nil {
 			return nil, err
 		}
@@ -110,6 +122,7 @@ func (c *Config) ResolvedProviders() ([]ResolvedProvider, error) {
 			Name: "anthropic", Kind: providers.KindAnthropic, BaseURL: a.BaseURL,
 			APIKey: a.APIKey, Timeout: a.Timeout, Models: a.Models,
 			Features: providers.NativeFeatures(providers.KindAnthropic), Legacy: true,
+			Hosting: legacyHosting,
 		}, "providers.anthropic"); err != nil {
 			return nil, err
 		}
@@ -126,6 +139,27 @@ func (c *Config) ResolvedProviders() ([]ResolvedProvider, error) {
 		}
 	}
 	return out, nil
+}
+
+// legacyHosting is the built-in openai and anthropic providers' hosting: both
+// are US companies serving from US endpoints.
+var legacyHosting = resilience.Hosting{Jurisdiction: "US"}
+
+// validHostingJurisdiction accepts "", "SELF" or an ISO 3166 alpha-2 code.
+func validHostingJurisdiction(j string) bool {
+	j = strings.TrimSpace(j)
+	if j == "" || strings.EqualFold(j, resilience.JurisdictionSelf) {
+		return true
+	}
+	if len(j) != 2 {
+		return false
+	}
+	for _, r := range j {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveEntry(e ProviderEntry, where string) (ResolvedProvider, error) {
@@ -199,10 +233,20 @@ func resolveEntry(e ProviderEntry, where string) (ResolvedProvider, error) {
 		}
 	}
 
+	if !validHostingJurisdiction(e.Hosting.Jurisdiction) {
+		return ResolvedProvider{}, fmt.Errorf("%s: hosting.jurisdiction %q must be a two-letter country code or %s",
+			where, e.Hosting.Jurisdiction, resilience.JurisdictionSelf)
+	}
+	hosting := resilience.Hosting{
+		Region:       strings.TrimSpace(e.Hosting.Region),
+		Jurisdiction: strings.ToUpper(strings.TrimSpace(e.Hosting.Jurisdiction)),
+	}
+
 	return ResolvedProvider{
 		Name: name, Kind: kind, DisplayName: e.DisplayName, BaseURL: e.BaseURL,
 		APIKey: key, OrgID: e.OrgID, Timeout: timeout, Models: models,
 		Features: e.Capabilities.Apply(providers.DefaultFeatures(kind, e.BaseURL)),
 		Priced:   priced,
+		Hosting:  hosting,
 	}, nil
 }
