@@ -247,9 +247,9 @@ func (r *Router) gatedCandidates(ctx context.Context, workflow string) []string 
 		}
 		return ""
 	}
-	kept, excluded, note := gateCandidates(ctx, r.providerNames, modelFor, workflow)
+	kept, excluded, note, levels := gate(ctx, r.providerNames, modelFor, workflow)
 	if h, ok := ctx.Value(gateResultKey{}).(*gateResultHolder); ok {
-		h.excluded, h.note = excluded, note
+		h.excluded, h.note, h.levels = excluded, note, levels
 	}
 	return kept
 }
@@ -260,6 +260,7 @@ type gateResultKey struct{}
 type gateResultHolder struct {
 	excluded []ExcludedCandidate
 	note     string
+	levels   []GateLevel
 }
 
 // WithGateContext prepares a request for quality gating, carrying the model
@@ -277,4 +278,14 @@ func GateExclusions(ctx context.Context) ([]ExcludedCandidate, string) {
 		return nil, ""
 	}
 	return h.excluded, h.note
+}
+
+// GateLevels returns, per model, the evidence level a cell-aware gate read
+// (Plan #24 2a). Nil unless the rule named cell_from_labels.
+func GateLevels(ctx context.Context) []GateLevel {
+	h, ok := ctx.Value(gateResultKey{}).(*gateResultHolder)
+	if !ok {
+		return nil
+	}
+	return h.levels
 }

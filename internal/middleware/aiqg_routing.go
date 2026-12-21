@@ -54,6 +54,7 @@ type Routing struct {
 	findingsTruncated      int
 	signalsExcluded        []GateExclusion
 	signalsNote            string
+	signalLevels           []GateLevel
 	affinityHeld           bool
 	affinityEpoch          string
 	affinityReason         string
@@ -299,6 +300,7 @@ type RoutingSnapshot struct {
 	FindingsTruncated    int
 	SignalsExcluded      []GateExclusion
 	SignalsNote          string
+	SignalLevels         []GateLevel
 
 	// BYOK credential attribution (Plan #14). Never the key.
 	CredentialSource string
@@ -426,6 +428,7 @@ func (r *Routing) Snapshot() RoutingSnapshot {
 		FindingsTruncated:          r.findingsTruncated,
 		SignalsExcluded:            r.signalsExcluded,
 		SignalsNote:                r.signalsNote,
+		SignalLevels:               append([]GateLevel(nil), r.signalLevels...),
 		AffinityHeld:               r.affinityHeld,
 		AffinityEpoch:              r.affinityEpoch,
 		AffinityReason:             r.affinityReason,
@@ -1195,6 +1198,30 @@ func StampSignals(ctx context.Context, excluded []GateExclusion, note string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.signalsExcluded, r.signalsNote = excluded, note
+}
+
+// GateLevel is the evidence level a cell-aware gate read for a model (Plan #24
+// 2a). Declared here for the same anti-cycle reason as GateExclusion.
+type GateLevel struct {
+	Model, Level, CellKey  string
+	Samples, JudgedSamples int
+	Efficacy               float64
+	EfficacyJudged         float64
+	Fallback               string
+}
+
+// StampSignalLevels records which evidence level each model was gated on.
+func StampSignalLevels(ctx context.Context, levels []GateLevel) {
+	if len(levels) == 0 {
+		return
+	}
+	r := RoutingFromContext(ctx)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.signalLevels = levels
 }
 
 // StampAffinity records whether provider affinity held, which epoch the

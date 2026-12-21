@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -80,18 +81,54 @@ type ExcludedCandidate struct {
 // a judgement about aggregate past behaviour rather than a rule about what is
 // permitted.
 func gateCandidates(ctx context.Context, candidates []string, modelFor func(string) string, workflow string) ([]string, []ExcludedCandidate, string) {
+	kept, excluded, note, _ := gate(ctx, candidates, modelFor, workflow)
+	return kept, excluded, note
+}
+
+// GateLevel records which evidence level a cell-aware gate read for a model
+// (Plan #24 2a), and why it fell past the more specific ones. Only recorded
+// when the rule names cell_from_labels.
+type GateLevel struct {
+	Model          string
+	Level          string // cell | locale_tier | workflow
+	CellKey        string
+	Samples        int
+	Efficacy       float64
+	JudgedSamples  int
+	EfficacyJudged float64
+	// Fallback says why more specific levels were passed over, e.g.
+	// "cell: 3 samples against a floor of 30". Empty when the cell was used.
+	Fallback string
+}
+
+// gate is gateCandidates plus the evidence level read per model.
+func gate(ctx context.Context, candidates []string, modelFor func(string) string, workflow string) ([]string, []ExcludedCandidate, string, []GateLevel) {
 	sig, quality, ok := SignalsFrom(ctx)
 	if !ok || sig.IsZero() || len(candidates) == 0 {
-		return candidates, nil, ""
+		return candidates, nil, "", nil
 	}
 	idx := indexQuality(quality)
+	cellAware := len(sig.CellFromLabels) > 0
 
 	var kept []string
 	var excluded []ExcludedCandidate
+	var levels []GateLevel
+	levelSeen := map[string]bool{}
 	abstained := 0
 	for _, provider := range candidates {
 		model := modelFor(provider)
-		q, found := idx.lookup(model, workflow)
+		var q resilience.QualitySignal
+		var found bool
+		if cellAware {
+			var lv GateLevel
+			q, found, lv = idx.lookupLevel(sig, model, workflow)
+			if k := strings.ToLower(model); !levelSeen[k] {
+				levelSeen[k] = true
+				levels = append(levels, lv)
+			}
+		} else {
+			q, found = idx.lookup(model, workflow)
+		}
 		res := sig.Gate(q, found)
 		if res.Eligible {
 			kept = append(kept, provider)
@@ -107,7 +144,7 @@ func gateCandidates(ctx context.Context, candidates []string, modelFor func(stri
 	}
 
 	if len(kept) == 0 {
-		return candidates, nil, "quality gates would have excluded every candidate; gate yielded rather than fail the request"
+		return candidates, nil, "quality gates would have excluded every candidate; gate yielded rather than fail the request", levels
 	}
 	note := ""
 	if abstained > 0 && len(excluded) == 0 {
@@ -116,20 +153,72 @@ func gateCandidates(ctx context.Context, candidates []string, modelFor func(stri
 		// evidence that the gate is working.
 		note = "quality gate abstained on " + strconv.Itoa(abstained) + " candidate(s): insufficient evidence"
 	}
-	return kept, excluded, note
+	return kept, excluded, note, levels
 }
 
 // qualityIndex looks up aggregates by (model, workflow).
 type qualityIndex struct {
 	rows map[string]resilience.QualitySignal
+	// cell and tier hold the request-scoped rows the resolver sends for a
+	// rule naming cell_from_labels, keyed by model. The resolver sends only
+	// the request's own cell and tier, so no key matching happens here.
+	cell map[string]resilience.QualitySignal
+	tier map[string]resilience.QualitySignal
 }
 
 func indexQuality(rows []resilience.QualitySignal) *qualityIndex {
-	idx := &qualityIndex{rows: make(map[string]resilience.QualitySignal, len(rows))}
+	idx := &qualityIndex{
+		rows: make(map[string]resilience.QualitySignal, len(rows)),
+		cell: map[string]resilience.QualitySignal{},
+		tier: map[string]resilience.QualitySignal{},
+	}
 	for _, r := range rows {
-		idx.rows[qualityKey(r.Model, r.Workflow)] = r
+		m := strings.ToLower(strings.TrimSpace(r.Model))
+		switch r.Level {
+		case resilience.LevelCell:
+			idx.cell[m] = r
+		case resilience.LevelLocaleTier:
+			idx.tier[m] = r
+		default:
+			idx.rows[qualityKey(r.Model, r.Workflow)] = r
+		}
 	}
 	return idx
+}
+
+// lookupLevel reads cell → locale tier → workflow, taking the first level whose
+// evidence clears the sample floor. Chosen by evidence, never by score: a thin,
+// flattering cell must not outvote a well-measured workflow figure.
+func (q *qualityIndex) lookupLevel(sig resilience.Signals, model, workflow string) (resilience.QualitySignal, bool, GateLevel) {
+	m := strings.ToLower(strings.TrimSpace(model))
+	var passed []string
+	for _, c := range []struct {
+		level string
+		rows  map[string]resilience.QualitySignal
+	}{{resilience.LevelCell, q.cell}, {resilience.LevelLocaleTier, q.tier}} {
+		r, ok := c.rows[m]
+		switch {
+		case !ok:
+			passed = append(passed, c.level+": no measurements")
+		case r.Stale:
+			passed = append(passed, c.level+": measurements are stale")
+		case !sig.Sufficient(r):
+			passed = append(passed, fmt.Sprintf("%s: %d samples against a floor of %d", c.level, r.Samples, sig.MinSamplesOrDefault()))
+		default:
+			return r, true, levelOf(model, c.level, r, strings.Join(passed, "; "))
+		}
+	}
+	r, found := q.lookup(model, workflow)
+	lv := levelOf(model, resilience.LevelWorkflow, r, strings.Join(passed, "; "))
+	if !found {
+		lv.CellKey = ""
+	}
+	return r, found, lv
+}
+
+func levelOf(model, level string, r resilience.QualitySignal, fallback string) GateLevel {
+	return GateLevel{Model: model, Level: level, CellKey: r.CellKey, Samples: r.Samples,
+		Efficacy: r.Efficacy, JudgedSamples: r.JudgedSamples, EfficacyJudged: r.EfficacyJudged, Fallback: fallback}
 }
 
 func qualityKey(model, workflow string) string {

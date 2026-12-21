@@ -1094,6 +1094,7 @@ func routingView(r *Routing) events.RoutingView {
 		FindingsTruncated:          s.FindingsTruncated,
 		SignalsExcluded:            toEventExclusions(s.SignalsExcluded),
 		SignalsNote:                s.SignalsNote,
+		SignalLevels:               toEventLevels(s.SignalLevels),
 		AffinityHeld:               s.AffinityHeld,
 		AffinityEpoch:              s.AffinityEpoch,
 		AffinityReason:             s.AffinityReason,
@@ -1504,6 +1505,18 @@ func toEventExclusions(in []GateExclusion) []events.ExcludedCandidate {
 			Provider: e.Provider, Model: e.Model,
 			Dimension: e.Dimension, Reason: e.Reason,
 		}
+	}
+	return out
+}
+
+func toEventLevels(in []GateLevel) []events.SignalLevel {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]events.SignalLevel, len(in))
+	for i, l := range in {
+		out[i] = events.SignalLevel{Model: l.Model, Level: l.Level, CellKey: l.CellKey, Samples: l.Samples,
+			Efficacy: l.Efficacy, JudgedSamples: l.JudgedSamples, EfficacyJudged: l.EfficacyJudged, Fallback: l.Fallback}
 	}
 	return out
 }
