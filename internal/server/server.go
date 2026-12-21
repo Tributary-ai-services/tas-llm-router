@@ -1323,6 +1323,7 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			ex, note := routing.GateExclusions(reqCtx)
 			middleware.StampSignals(reqCtx, toMiddlewareExclusions(ex), note)
+			middleware.StampSignalLevels(reqCtx, toMiddlewareLevels(routing.GateLevels(reqCtx)))
 		}()
 	}
 	// Selection strategy + hysteresis + the measured verbosity table.
@@ -3159,6 +3160,18 @@ func (rw *responseWriter) Flush() {
 // toMiddlewareExclusions converts routing's gate exclusions to the middleware
 // sidecar's shape. Two conversions rather than a shared type, so neither the
 // routing package nor the middleware depends on the event schema.
+func toMiddlewareLevels(in []routing.GateLevel) []middleware.GateLevel {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]middleware.GateLevel, len(in))
+	for i, l := range in {
+		out[i] = middleware.GateLevel{Model: l.Model, Level: l.Level, CellKey: l.CellKey, Samples: l.Samples,
+			JudgedSamples: l.JudgedSamples, Efficacy: l.Efficacy, EfficacyJudged: l.EfficacyJudged, Fallback: l.Fallback}
+	}
+	return out
+}
+
 func toMiddlewareExclusions(in []routing.ExcludedCandidate) []middleware.GateExclusion {
 	if len(in) == 0 {
 		return nil

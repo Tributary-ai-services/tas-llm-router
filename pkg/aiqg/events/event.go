@@ -296,6 +296,11 @@ type ResponseEvent struct {
 	// different fact from every candidate passing.
 	SignalsExcluded []ExcludedCandidate `json:"signals_excluded,omitempty"`
 	SignalsNote     string              `json:"signals_note,omitempty"`
+	// SignalLevels records, per model, which evidence level a cell-aware gate
+	// read — cell, locale_tier or workflow — with that level's figure and why
+	// any more specific level was passed over (Plan #24 2a). Present only when
+	// the rule names cell_from_labels.
+	SignalLevels []SignalLevel `json:"signal_levels,omitempty"`
 
 	AffinityHeld   bool   `json:"affinity_held,omitempty"`
 	AffinityEpoch  string `json:"affinity_epoch,omitempty"`
@@ -685,6 +690,18 @@ func StatusFromHTTP(code int) string {
 }
 
 // ExcludedCandidate is a routing candidate removed by a quality gate.
+// SignalLevel is the evidence level a cell-aware quality gate read for a model.
+type SignalLevel struct {
+	Model          string  `json:"model"`
+	Level          string  `json:"level"`
+	CellKey        string  `json:"cell_key,omitempty"`
+	Samples        int     `json:"samples"`
+	Efficacy       float64 `json:"efficacy,omitempty"`
+	JudgedSamples  int     `json:"judged_samples,omitempty"`
+	EfficacyJudged float64 `json:"efficacy_judged,omitempty"`
+	Fallback       string  `json:"fallback,omitempty"`
+}
+
 type ExcludedCandidate struct {
 	Provider  string `json:"provider"`
 	Model     string `json:"model,omitempty"`

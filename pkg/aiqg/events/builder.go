@@ -107,6 +107,7 @@ type RoutingView struct {
 	FindingsTruncated   int
 	SignalsExcluded     []ExcludedCandidate
 	SignalsNote         string
+	SignalLevels        []SignalLevel
 
 	// Token usage from the vendor response (stamped by handlers via
 	// middleware.StampTokenUsage). UsageSet distinguishes "vendor
@@ -801,6 +802,7 @@ func Build(r *http.Request, headers AIQGHeadersView, routing RoutingView, token 
 		SyntheticReason:            syntheticReason,
 		SignalsExcluded:            routing.SignalsExcluded,
 		SignalsNote:                routing.SignalsNote,
+		SignalLevels:               routing.SignalLevels,
 		AffinityHeld:               routing.AffinityHeld,
 		AffinityEpoch:              routing.AffinityEpoch,
 		AffinityReason:             routing.AffinityReason,
