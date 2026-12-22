@@ -65,6 +65,12 @@ type Resolution struct {
 	// the traffic nobody wrote a rule for.
 	Fallback    *resilience.Fallback
 	Constraints *resilience.Constraints
+	// Providers is the resolved bundle's provider allowlist (spec.providers,
+	// Plan #24 2c). Bundle-scoped: route rules pick a bundle per traffic
+	// pattern (e.g. by risk label), so an allowance on one bundle never
+	// reaches traffic resolving to another. Nil applies only the gateway's
+	// default-deny.
+	Providers *resilience.ProviderPolicy
 	// Affinity is the matched rule's provider-affinity block, overriding the
 	// gateway's own configuration for this request.
 	Affinity *resilience.Affinity
@@ -211,6 +217,7 @@ type resolveResponse struct {
 	Budgets     *resilience.Budgets        `json:"budgets,omitempty"`
 	Fallback    *resilience.Fallback       `json:"fallback,omitempty"`
 	Constraints *resilience.Constraints    `json:"constraints,omitempty"`
+	Providers   *resilience.ProviderPolicy `json:"providers,omitempty"`
 	Affinity    *resilience.Affinity       `json:"affinity,omitempty"`
 	Controls    *resilience.Controls       `json:"controls,omitempty"`
 	Selection   *resilience.Selection      `json:"selection,omitempty"`
@@ -294,6 +301,7 @@ func (r *DashboardResolver) Resolve(ctx context.Context, req ResolveRequest) (Re
 		// block stays nil so the gateway's own defaults apply untouched.
 		res.Health, res.Budgets = v.Health, v.Budgets
 		res.Fallback, res.Constraints, res.Affinity = v.Fallback, v.Constraints, v.Affinity
+		res.Providers = v.Providers
 		res.Controls = v.Controls
 		res.Selection, res.Switching, res.Verbosity = v.Selection, v.Switching, v.Verbosity
 		res.Signals, res.Quality, res.Limits = v.Signals, v.Quality, v.Limits

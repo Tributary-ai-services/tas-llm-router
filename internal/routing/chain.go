@@ -40,6 +40,10 @@ type Tier struct {
 type Chain struct {
 	fallback    *resilience.Fallback
 	constraints *resilience.Constraints
+	// providers is the resolved bundle's provider allowlist (Plan #24 2c).
+	// Consulted through Router.Allowed, which also knows each provider's
+	// hosting; see provider_policy.go.
+	providers *resilience.ProviderPolicy
 }
 
 // NewChain builds a walker. Both arguments may be nil, yielding a chain that
@@ -96,13 +100,17 @@ func (c *Chain) Advances(class resilience.FailureClass) bool {
 // A tier naming a provider this gateway does not run is also skipped: it
 // cannot be attempted, and failing the request because a later tier is
 // unreachable would waste the tiers that are.
+//
+// A tier the bundle's provider allowlist refuses (Plan #24 2c) is skipped on
+// the same terms as a constraint-denied one: a fallback must never be the way
+// text reaches an endpoint the primary route could not.
 func (r *Router) Tier(c *Chain, n int) (providers.LLMProvider, Tier, bool) {
 	if !c.Configured() || n < 1 || n > len(c.fallback.Chain) {
 		return nil, Tier{}, false
 	}
 	for i := n; i <= len(c.fallback.Chain); i++ {
 		e := c.fallback.Chain[i-1]
-		if c.constraints != nil && c.constraints.Denies(e.Provider) {
+		if ok, _ := r.allowedBy(c, e.Provider, e.Model); !ok {
 			continue
 		}
 		prov, ok := r.providers[e.Provider]
@@ -132,7 +140,7 @@ type chainKey struct{}
 
 // WithChain returns a context carrying a resolved failover plan.
 func WithChain(ctx context.Context, c *Chain) context.Context {
-	if c == nil || (!c.Configured() && (c.constraints == nil || c.constraints.IsZero())) {
+	if c == nil || (!c.Configured() && (c.constraints == nil || c.constraints.IsZero()) && c.providers.IsZero()) {
 		return ctx
 	}
 	return context.WithValue(ctx, chainKey{}, c)

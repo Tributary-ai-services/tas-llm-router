@@ -50,6 +50,9 @@ type Router struct {
 	// dwell is fleet-wide switching hysteresis state (step 5).
 	dwell DwellStore
 
+	// hosting is each provider's declared endpoint location (Plan #24 2c).
+	hosting hostingTable
+
 	// registry is the dynamic model registry (epic #2). Nil unless configured;
 	// when set, Route resolves aliases and falls back off deprecated/unavailable
 	// models before selection. A nil registry is the default and leaves routing
@@ -1386,9 +1389,8 @@ func (r *Router) routeWithPin(ctx context.Context, req *types.ChatRequest, strat
 	// written before the declaration. Enforcing only at write time would leave
 	// every pre-existing rule as a standing exception, which is precisely the
 	// gap a compliance control cannot have.
-	if !chain.AllowedTarget(pin) {
-		return r.escapePin(ctx, req, strategy, chain,
-			"pinned provider "+pin+" is denied by tenant constraints")
+	if ok, why := r.allowedBy(chain, pin, req.Model); !ok {
+		return r.escapePin(ctx, req, strategy, chain, "pinned provider "+pin+" is not allowed: "+why)
 	}
 
 	prov, ok := r.providers[pin]
@@ -1552,12 +1554,23 @@ func (r *Router) escapePin(ctx context.Context, req *types.ChatRequest, strategy
 // chosen — not only when a rule named it explicitly.
 func (r *Router) constrainedStrategy(ctx context.Context, req *types.ChatRequest, strategy RoutingStrategy, chain *Chain) (*RoutingDecision, providers.LLMProvider, error) {
 	dec, prov, err := r.routeByStrategy(ctx, req, strategy)
-	if err != nil || dec == nil || chain.AllowedTarget(dec.SelectedProvider) {
+	if err != nil || dec == nil {
+		return dec, prov, err
+	}
+	model := req.Model
+	if dec.SelectedModel != "" {
+		model = dec.SelectedModel
+	}
+	ok, why := r.allowedBy(chain, dec.SelectedProvider, model)
+	if ok {
 		return dec, prov, err
 	}
 	denied := dec.SelectedProvider
 	for _, name := range r.providerNames {
-		if name == denied || !chain.AllowedTarget(name) || !r.isProviderHealthy(ctx, name) {
+		if name == denied || !r.isProviderHealthy(ctx, name) {
+			continue
+		}
+		if alt, _ := r.allowedBy(chain, name, req.Model); !alt {
 			continue
 		}
 		// No model rewrite exists on this path, so the replacement must serve
@@ -1566,7 +1579,7 @@ func (r *Router) constrainedStrategy(ctx context.Context, req *types.ChatRequest
 			out := &RoutingDecision{
 				SelectedProvider: name,
 				EstimatedCost:    dec.EstimatedCost,
-				Reasoning:        append(dec.Reasoning, "strategy chose "+denied+", which tenant constraints deny; used "+name),
+				Reasoning:        append(dec.Reasoning, "strategy chose "+denied+", which is not allowed ("+why+"); used "+name),
 			}
 			out.divertedFrom(denied)
 			return out, alt, nil
@@ -1576,12 +1589,16 @@ func (r *Router) constrainedStrategy(ctx context.Context, req *types.ChatRequest
 	// refusing, because the target may have recovered — a constraint says this
 	// vendor must never be used. Serving anyway would be the breach the
 	// constraint exists to prevent, so this fails.
-	return nil, nil, fmt.Errorf("no provider satisfies this tenant's routing constraints (strategy selected %s, which is denied)", denied)
+	return nil, nil, NotAllowed(fmt.Sprintf("strategy selected %s, which is not allowed (%s), and no other provider that serves %s is", denied, why, req.Model))
 }
 
 // routeByStrategyNoting routes normally but records why the pin was ignored.
+//
+// It goes through constrainedStrategy: the pin was usually escaped BECAUSE it
+// was not allowed, and plain strategy selection could pick the same provider
+// straight back.
 func (r *Router) routeByStrategyNoting(ctx context.Context, req *types.ChatRequest, strategy RoutingStrategy, note string) (*RoutingDecision, providers.LLMProvider, error) {
-	dec, prov, err := r.routeByStrategy(ctx, req, strategy)
+	dec, prov, err := r.constrainedStrategy(ctx, req, strategy, ChainFrom(ctx))
 	if err == nil && dec != nil {
 		dec.Reasoning = append(dec.Reasoning, note)
 	}

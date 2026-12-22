@@ -1332,8 +1332,10 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 		reqCtx = routing.WithWorkflow(reqCtx, r.Header.Get("TAS-Workflow"))
 		ctxChanged = true
 	}
-	if fb, cons := middleware.ResolvedFallback(reqCtx); fb != nil || cons != nil {
-		reqCtx = routing.WithChain(reqCtx, routing.NewChain(fb, cons))
+	// The bundle's provider allowlist (Plan #24 2c) rides the same chain as
+	// the tenant's constraints, so every path that consults one consults both.
+	if fb, cons := middleware.ResolvedFallback(reqCtx); fb != nil || cons != nil || !middleware.ResolvedProviders(reqCtx).IsZero() {
+		reqCtx = routing.WithChain(reqCtx, routing.NewChain(fb, cons).WithProviders(middleware.ResolvedProviders(reqCtx)))
 		ctxChanged = true
 	}
 	// Prompt-cache control (docs/AIQG-PROMPT-CACHE-CONTROL.md §3). Applied
@@ -3117,6 +3119,11 @@ func routingFailureStatus(err error) int {
 	var mn *routing.ModelNotServedError
 	if errors.As(err, &mn) {
 		return mn.HTTPStatus()
+	}
+	// A provider policy refusal is a decision, not an outage: retrying will
+	// not change it, so it must not read as 503 (Plan #24 2c).
+	if errors.Is(err, routing.ErrProviderNotAllowed) {
+		return http.StatusForbidden
 	}
 	return http.StatusServiceUnavailable
 }
