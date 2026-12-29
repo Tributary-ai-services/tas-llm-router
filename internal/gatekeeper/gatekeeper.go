@@ -3,7 +3,9 @@ package gatekeeper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -467,6 +469,103 @@ func (c *Client) RedactMessages(ctx context.Context, messages []types.Message, m
 		total += len(res.Findings)
 	}
 	return out, total, nil
+}
+
+// ErrNotRedacted reports that a value a rule said to redact could not be
+// replaced. It never carries the value.
+var ErrNotRedacted = errors.New("a value matched by a redact rule could not be replaced")
+
+// RedactFindings replaces the matched value of each given finding wherever it
+// occurs in the messages' text (string content, and the text parts of
+// multimodal content), and returns the rewritten messages and how many
+// findings were replaced.
+//
+// This is the per-rule redaction a policy bundle asks for: the caller passes
+// only the findings a `redact` rule governs, so a pattern the bundle merely
+// logs is left as it was. It works from the findings the inbound scan already
+// produced rather than scanning again, so the redaction covers exactly what the
+// rule matched.
+//
+// It fails with ErrNotRedacted when a finding carries no value or its value is
+// not present in any text it can rewrite. The caller must then not send the
+// request: sending it would deliver the content the rule exists to withhold.
+// The input messages are never modified.
+func (c *Client) RedactFindings(messages []types.Message, findings []scan.Finding, strategy string) ([]types.Message, int, error) {
+	if len(findings) == 0 {
+		return messages, 0, nil
+	}
+	if c == nil || c.redactor == nil {
+		return messages, 0, ErrNotRedacted
+	}
+	strat := parseRedactionStrategy(strategy)
+	for _, f := range findings {
+		if f.Value == "" {
+			return messages, 0, ErrNotRedacted
+		}
+	}
+	repl := c.redactor.GenerateRedactionMap(findings, strat)
+	// Longest first, so a value that contains another is replaced whole.
+	values := make([]string, 0, len(repl))
+	for v := range repl {
+		values = append(values, v)
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if len(values[i]) != len(values[j]) {
+			return len(values[i]) > len(values[j])
+		}
+		return values[i] < values[j]
+	})
+	seen := make(map[string]bool, len(values))
+	rewrite := func(s string) string {
+		for _, v := range values {
+			if strings.Contains(s, v) {
+				seen[v] = true
+				s = strings.ReplaceAll(s, v, repl[v])
+			}
+		}
+		return s
+	}
+
+	out := make([]types.Message, len(messages))
+	copy(out, messages)
+	for i := range out {
+		switch v := out[i].Content.(type) {
+		case string:
+			out[i].Content = rewrite(v)
+		case []interface{}:
+			parts := make([]interface{}, len(v))
+			copy(parts, v)
+			for j, item := range parts {
+				m, ok := item.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if t, _ := m["type"].(string); t != "text" {
+					continue
+				}
+				text, ok := m["text"].(string)
+				if !ok || text == "" {
+					continue
+				}
+				cp := make(map[string]interface{}, len(m))
+				for k, val := range m {
+					cp[k] = val
+				}
+				cp["text"] = rewrite(text)
+				parts[j] = cp
+			}
+			out[i].Content = parts
+		}
+	}
+
+	n := 0
+	for _, f := range findings {
+		if !seen[f.Value] {
+			return messages, 0, ErrNotRedacted
+		}
+		n++
+	}
+	return out, n, nil
 }
 
 // parseRedactionStrategy maps a config string to a deterministic, infra-free

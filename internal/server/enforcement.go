@@ -92,6 +92,44 @@ func decideEnforcement(ctx context.Context, findings []scan.Finding) enforcement
 	return d
 }
 
+// policyRedactFindings returns the findings a `redact` rule of an ENFORCING
+// bundle governs. Empty in observe mode, with no bundle, and for patterns the
+// bundle logs or does not name: redaction is per rule, so nothing else is
+// touched. The caller only reaches this for a request that was not blocked.
+func policyRedactFindings(ctx context.Context, findings []scan.Finding) []scan.Finding {
+	mode, rules := middleware.ResolvedEnforcement(ctx)
+	if mode != resilience.ModeEnforce || len(rules) == 0 {
+		return nil
+	}
+	var out []scan.Finding
+	for _, f := range findings {
+		if rules[strings.ToLower(strings.TrimSpace(f.PatternID))] == "redact" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// refuseUnredacted refuses a request whose redact rule could not be applied.
+// Sending it would deliver the content the rule exists to withhold, so an
+// enforcing bundle fails closed here. The message names the patterns, never
+// the values.
+func (s *Server) refuseUnredacted(w http.ResponseWriter, r *http.Request, findings []scan.Finding) {
+	seen := map[string]bool{}
+	var patterns []string
+	for _, f := range findings {
+		if !seen[f.PatternID] {
+			seen[f.PatternID] = true
+			patterns = append(patterns, f.PatternID)
+		}
+	}
+	middleware.StampEnforcement(r.Context(), string(resilience.ModeEnforce), string(resilience.OutcomeBlocked), patterns, "inbound")
+	routermetrics.BlockedRequestsTotal.WithLabelValues("inbound").Inc()
+	s.logger.WithField("patterns", strings.Join(patterns, ",")).Warn("Policy redaction could not be applied; request refused")
+	s.writeErrorCtx(w, r, http.StatusUnprocessableEntity,
+		"blocked by policy: could not redact "+strings.Join(patterns, ", "))
+}
+
 // applyEnforcement records the decision and reports whether the caller should
 // refuse the request.
 //
@@ -118,9 +156,9 @@ func (s *Server) applyEnforcement(w http.ResponseWriter, r *http.Request, findin
 
 	middleware.StampEnforcement(r.Context(), string(d.Mode), string(d.Outcome), d.Patterns, direction)
 	if d.Outcome != resilience.OutcomeBlocked {
-		// Redaction is performed by the existing Gatekeeper redact path; policy
-		// only decides that it should happen. Duplicating the redaction logic
-		// here would give two implementations of the same transformation.
+		// The caller redacts what the redact rules matched
+		// (policyRedactFindings), after the block decision and before
+		// anything downstream reads the messages.
 		return false
 	}
 

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tributary-ai-services/Gatekeeper/pkg/scan"
 	routerTypes "github.com/tributary-ai/llm-router-waf/internal/types"
 )
 
@@ -135,4 +136,94 @@ func TestRedactMessages_CountOnlyNoValueLeak(t *testing.T) {
 	_, n, err := client.RedactMessages(context.Background(), msgs, redactMeta(), "mask")
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, n, 2, "both SSN and email should be found")
+}
+
+// ---------------------------------------------------------------------------
+// Per-rule redaction (RedactFindings): only what the given findings matched.
+// ---------------------------------------------------------------------------
+
+func emailFinding(v string) scan.Finding {
+	return scan.Finding{PatternID: "email", PIIType: scan.PIITypeEmail, Value: v}
+}
+
+// A redact rule on one pattern leaves a pattern the bundle only logs alone.
+func TestRedactFindings_OnlyTheGivenFindings(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+
+	orig := []routerTypes.Message{
+		{Role: "user", Content: "mail alice@example.com, ssn 123-45-6789"},
+	}
+	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace")
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	got, _ := out[0].Content.(string)
+	assert.NotContains(t, got, "alice@example.com")
+	assert.Contains(t, got, "123-45-6789", "a pattern with no redact rule must be left as it was")
+	assert.Equal(t, "mail alice@example.com, ssn 123-45-6789", orig[0].Content, "the input was modified")
+}
+
+// Every occurrence goes, in every message and in multimodal text parts.
+func TestRedactFindings_EveryOccurrenceAndMultimodalText(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+
+	part := map[string]interface{}{"type": "text", "text": "again alice@example.com"}
+	orig := []routerTypes.Message{
+		{Role: "system", Content: "the customer is alice@example.com"},
+		{Role: "user", Content: []interface{}{part, map[string]interface{}{"type": "image_url", "image_url": "x"}}},
+	}
+	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace")
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	assert.NotContains(t, out[0].Content.(string), "alice@example.com")
+	parts := out[1].Content.([]interface{})
+	assert.NotContains(t, parts[0].(map[string]interface{})["text"], "alice@example.com")
+	assert.Equal(t, "again alice@example.com", part["text"], "the input part was modified")
+	assert.Equal(t, "image_url", parts[1].(map[string]interface{})["type"], "a non-text part must pass through")
+}
+
+// Identical input redacts to identical bytes (the prompt-cache contract).
+func TestRedactFindings_Deterministic(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+
+	msgs := []routerTypes.Message{{Role: "user", Content: "a alice@example.com b bob@example.com"}}
+	fs := []scan.Finding{emailFinding("alice@example.com"), emailFinding("bob@example.com")}
+	a, _, err := client.RedactFindings(msgs, fs, "hash")
+	require.NoError(t, err)
+	b, _, err := client.RedactFindings(msgs, fs, "hash")
+	require.NoError(t, err)
+	assert.Equal(t, a[0].Content, b[0].Content)
+}
+
+// A value that cannot be replaced is an error, never a silent pass: the caller
+// refuses the request rather than send what the rule withholds.
+func TestRedactFindings_FailsWhenAValueCannotBeReplaced(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+
+	msgs := []routerTypes.Message{{Role: "user", Content: "nothing to see"}}
+	for name, f := range map[string]scan.Finding{
+		"no value":        {PatternID: "email"},
+		"value not found": emailFinding("alice@example.com"),
+	} {
+		out, n, err := client.RedactFindings(msgs, []scan.Finding{f}, "mask")
+		require.ErrorIs(t, err, ErrNotRedacted, name)
+		assert.Equal(t, 0, n, name)
+		assert.Equal(t, msgs, out, name)
+		assert.NotContains(t, err.Error(), "alice@example.com", "the error must not carry the value")
+	}
+}
+
+func TestRedactFindings_NoFindingsIsANoOp(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+	msgs := []routerTypes.Message{{Role: "user", Content: "alice@example.com"}}
+	out, n, err := client.RedactFindings(msgs, nil, "mask")
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+	assert.Equal(t, msgs, out)
 }

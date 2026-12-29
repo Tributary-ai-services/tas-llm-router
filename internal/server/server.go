@@ -1435,6 +1435,10 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The findings an enforcing bundle's redact rules matched; set by the
+	// inbound scan below and applied in the redaction step after it.
+	var policyRedact []scan.Finding
+
 	// Gatekeeper: inbound scan
 	if !scanBypassed && s.gatekeeper != nil && s.gatekeeperConfig != nil && s.gatekeeperConfig.Inbound.Enabled {
 		meta := gatekeeper.ScanMeta{
@@ -1513,7 +1517,24 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 			if s.applyEnforcement(w, r, result.ScanResult.Findings, "inbound") {
 				return
 			}
+			policyRedact = policyRedactFindings(r.Context(), result.ScanResult.Findings)
 		}
+	}
+
+	if len(policyRedact) > 0 && s.gatekeeper != nil && s.gatekeeperConfig != nil {
+		// Per-rule redaction (routing-decision.md step 8): an enforcing bundle's
+		// `redact` rules mask what they matched, and only that, whether or not
+		// gateway-wide redaction below is on. Unlike that path this one fails
+		// CLOSED: the tenant asked for this content to be withheld. Skipped with
+		// the scan on a valid bypass token, which yields no findings.
+		redacted, n, err := s.gatekeeper.RedactFindings(req.Messages, policyRedact, s.gatekeeperConfig.Redaction.Strategy)
+		if err != nil {
+			s.refuseUnredacted(w, r, policyRedact)
+			return
+		}
+		req.Messages = redacted
+		middleware.StampRedaction(r.Context(), n)
+		w.Header().Set("X-TAS-Redaction", "applied")
 	}
 
 	// Gatekeeper inbound REDACTION (G1, docs/AIQG-GATEKEEPER-INTEGRATION.md).
