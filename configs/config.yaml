@@ -210,28 +210,6 @@ providers:
         supports_structured_output: true
         restricted_params: true
       # added 2026-10-05
-      - name: "gpt-5"
-        provider_model_id: "gpt-5"
-        input_cost_per_1k: 0.00125
-        output_cost_per_1k: 0.01000
-        max_context_window: 0
-        max_output_tokens: 0
-        supports_functions: true
-        supports_vision: true
-        supports_structured_output: true
-        restricted_params: true
-      # added 2026-10-05
-      - name: "gpt-5-mini"
-        provider_model_id: "gpt-5-mini"
-        input_cost_per_1k: 0.00025
-        output_cost_per_1k: 0.00200
-        max_context_window: 0
-        max_output_tokens: 0
-        supports_functions: true
-        supports_vision: true
-        supports_structured_output: true
-        restricted_params: true
-      # added 2026-10-05
       - name: "gpt-5-nano"
         provider_model_id: "gpt-5-nano"
         input_cost_per_1k: 0.00005
@@ -310,20 +288,10 @@ providers:
         supports_vision: true
         supports_structured_output: true
         restricted_params: true
-      # o3 and o3-mini were removed 2026-12-29 (AIQG-154): OpenAI retired them and
-      # rejects calls (AIQG-151). Their prices stay in pkg/clear/cost.go so past
-      # traffic is still costed.
-      # added 2026-10-05
-      - name: "o4-mini"
-        provider_model_id: "o4-mini"
-        input_cost_per_1k: 0.00110
-        output_cost_per_1k: 0.00440
-        max_context_window: 0
-        max_output_tokens: 0
-        supports_functions: true
-        supports_vision: true
-        supports_structured_output: true
-        restricted_params: true
+      # o3, o3-mini, o4-mini, gpt-5 and gpt-5-mini were removed 2026-12-29
+      # (AIQG-154): OpenAI retired them and rejects calls (AIQG-151, probed
+      # 2026-12-14). Their prices stay in pkg/clear/cost.go so past traffic is
+      # still costed.
   anthropic:
     api_key: "${ANTHROPIC_API_KEY}"
     base_url: "https://api.anthropic.com"
