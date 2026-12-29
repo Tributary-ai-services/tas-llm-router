@@ -310,28 +310,9 @@ providers:
         supports_vision: true
         supports_structured_output: true
         restricted_params: true
-      # added 2026-10-05
-      - name: "o3"
-        provider_model_id: "o3"
-        input_cost_per_1k: 0.00200
-        output_cost_per_1k: 0.00800
-        max_context_window: 0
-        max_output_tokens: 0
-        supports_functions: true
-        supports_vision: true
-        supports_structured_output: true
-        restricted_params: true
-      # added 2026-10-05
-      - name: "o3-mini"
-        provider_model_id: "o3-mini"
-        input_cost_per_1k: 0.00110
-        output_cost_per_1k: 0.00440
-        max_context_window: 0
-        max_output_tokens: 0
-        supports_functions: true
-        supports_vision: true
-        supports_structured_output: true
-        restricted_params: true
+      # o3 and o3-mini were removed 2026-12-29 (AIQG-154): OpenAI retired them and
+      # rejects calls (AIQG-151). Their prices stay in pkg/clear/cost.go so past
+      # traffic is still costed.
       # added 2026-10-05
       - name: "o4-mini"
         provider_model_id: "o4-mini"

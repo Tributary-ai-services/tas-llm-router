@@ -885,32 +885,9 @@ func (c *Config) setDefaults() {
 					SupportsStructured: true,
 					RestrictedParams:   true,
 				},
-				// added 2026-10-05
-				{
-					Name:               "o3",
-					ProviderModelID:    "o3",
-					InputCostPer1K:     0.00200,
-					OutputCostPer1K:    0.00800,
-					MaxContextWindow:   0,
-					MaxOutputTokens:    0,
-					SupportsFunctions:  true,
-					SupportsVision:     true,
-					SupportsStructured: true,
-					RestrictedParams:   true,
-				},
-				// added 2026-10-05
-				{
-					Name:               "o3-mini",
-					ProviderModelID:    "o3-mini",
-					InputCostPer1K:     0.00110,
-					OutputCostPer1K:    0.00440,
-					MaxContextWindow:   0,
-					MaxOutputTokens:    0,
-					SupportsFunctions:  true,
-					SupportsVision:     true,
-					SupportsStructured: true,
-					RestrictedParams:   true,
-				},
+				// o3 and o3-mini were removed 2026-12-29 (AIQG-154): OpenAI retired
+				// them and rejects calls (AIQG-151). Their prices stay in
+				// pkg/clear/cost.go so past traffic is still costed.
 				// added 2026-10-05
 				{
 					Name:               "o4-mini",
