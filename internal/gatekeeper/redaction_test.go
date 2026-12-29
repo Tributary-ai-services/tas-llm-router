@@ -154,7 +154,7 @@ func TestRedactFindings_OnlyTheGivenFindings(t *testing.T) {
 	orig := []routerTypes.Message{
 		{Role: "user", Content: "mail alice@example.com, ssn 123-45-6789"},
 	}
-	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace")
+	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 
@@ -174,7 +174,7 @@ func TestRedactFindings_EveryOccurrenceAndMultimodalText(t *testing.T) {
 		{Role: "system", Content: "the customer is alice@example.com"},
 		{Role: "user", Content: []interface{}{part, map[string]interface{}{"type": "image_url", "image_url": "x"}}},
 	}
-	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace")
+	out, n, err := client.RedactFindings(orig, []scan.Finding{emailFinding("alice@example.com")}, "replace", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 
@@ -192,9 +192,9 @@ func TestRedactFindings_Deterministic(t *testing.T) {
 
 	msgs := []routerTypes.Message{{Role: "user", Content: "a alice@example.com b bob@example.com"}}
 	fs := []scan.Finding{emailFinding("alice@example.com"), emailFinding("bob@example.com")}
-	a, _, err := client.RedactFindings(msgs, fs, "hash")
+	a, _, err := client.RedactFindings(msgs, fs, "hash", nil)
 	require.NoError(t, err)
-	b, _, err := client.RedactFindings(msgs, fs, "hash")
+	b, _, err := client.RedactFindings(msgs, fs, "hash", nil)
 	require.NoError(t, err)
 	assert.Equal(t, a[0].Content, b[0].Content)
 }
@@ -210,7 +210,7 @@ func TestRedactFindings_FailsWhenAValueCannotBeReplaced(t *testing.T) {
 		"no value":        {PatternID: "email"},
 		"value not found": emailFinding("alice@example.com"),
 	} {
-		out, n, err := client.RedactFindings(msgs, []scan.Finding{f}, "mask")
+		out, n, err := client.RedactFindings(msgs, []scan.Finding{f}, "mask", nil)
 		require.ErrorIs(t, err, ErrNotRedacted, name)
 		assert.Equal(t, 0, n, name)
 		assert.Equal(t, msgs, out, name)
@@ -222,8 +222,27 @@ func TestRedactFindings_NoFindingsIsANoOp(t *testing.T) {
 	client := newTestClient(t)
 	defer client.Close()
 	msgs := []routerTypes.Message{{Role: "user", Content: "alice@example.com"}}
-	out, n, err := client.RedactFindings(msgs, nil, "mask")
+	out, n, err := client.RedactFindings(msgs, nil, "mask", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
 	assert.Equal(t, msgs, out)
+}
+
+// A tokenize rule supplies its own replacement for a value; the rest are masked.
+func TestRedactFindings_ReplacementOverride(t *testing.T) {
+	client := newTestClient(t)
+	defer client.Close()
+
+	msgs := []routerTypes.Message{{Role: "user", Content: "a alice@example.com b bob@example.com"}}
+	fs := []scan.Finding{emailFinding("alice@example.com"), emailFinding("bob@example.com")}
+	out, n, err := client.RedactFindings(msgs, fs, "replace", map[string]string{
+		"alice@example.com": "[email:tk0123456789abcdef]",
+		"not-a-finding":     "ignored",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	got := out[0].Content.(string)
+	assert.Contains(t, got, "[email:tk0123456789abcdef]")
+	assert.NotContains(t, got, "alice@example.com")
+	assert.NotContains(t, got, "bob@example.com", "a value with no token is still masked")
 }

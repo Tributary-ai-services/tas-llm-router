@@ -120,7 +120,7 @@ func TestPolicyRedactFindingsAreOnlyThoseARedactRuleGoverns(t *testing.T) {
 	rules := map[string]string{"pii-phone": "redact", "pii-email": "log", "cred-private-key": "block"}
 	ctx := middleware.WithResolvedEnforcementForTest(context.Background(), resilience.ModeEnforce, rules)
 
-	got := policyRedactFindings(ctx, findings("pii-phone", "pii-email", "pii-ssn", " PII-Phone "))
+	got, _ := policyRedactFindings(ctx, findings("pii-phone", "pii-email", "pii-ssn", " PII-Phone "))
 	if len(got) != 2 {
 		t.Fatalf("got %d findings, want the two phone findings only: %+v", len(got), got)
 	}
@@ -134,10 +134,10 @@ func TestPolicyRedactFindingsAreOnlyThoseARedactRuleGoverns(t *testing.T) {
 func TestObserveModeRedactsNothing(t *testing.T) {
 	ctx := middleware.WithResolvedEnforcementForTest(context.Background(),
 		resilience.ModeObserve, map[string]string{"pii-phone": "redact"})
-	if got := policyRedactFindings(ctx, findings("pii-phone")); len(got) != 0 {
+	if got, tok := policyRedactFindings(ctx, findings("pii-phone")); len(got) != 0 || len(tok) != 0 {
 		t.Fatalf("observe mode must redact nothing, got %+v", got)
 	}
-	if got := policyRedactFindings(context.Background(), findings("pii-phone")); len(got) != 0 {
+	if got, tok := policyRedactFindings(context.Background(), findings("pii-phone")); len(got) != 0 || len(tok) != 0 {
 		t.Fatalf("no bundle must redact nothing, got %+v", got)
 	}
 }

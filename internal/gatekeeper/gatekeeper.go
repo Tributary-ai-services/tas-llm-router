@@ -490,7 +490,10 @@ var ErrNotRedacted = errors.New("a value matched by a redact rule could not be r
 // not present in any text it can rewrite. The caller must then not send the
 // request: sending it would deliver the content the rule exists to withhold.
 // The input messages are never modified.
-func (c *Client) RedactFindings(messages []types.Message, findings []scan.Finding, strategy string) ([]types.Message, int, error) {
+//
+// replacements gives the text to use for specific values in place of the
+// strategy's own (a reversible token for a tokenize rule); nil for none.
+func (c *Client) RedactFindings(messages []types.Message, findings []scan.Finding, strategy string, replacements map[string]string) ([]types.Message, int, error) {
 	if len(findings) == 0 {
 		return messages, 0, nil
 	}
@@ -504,6 +507,11 @@ func (c *Client) RedactFindings(messages []types.Message, findings []scan.Findin
 		}
 	}
 	repl := c.redactor.GenerateRedactionMap(findings, strat)
+	for v, r := range replacements {
+		if _, governed := repl[v]; governed && r != "" {
+			repl[v] = r
+		}
+	}
 	// Longest first, so a value that contains another is replaced whole.
 	values := make([]string, 0, len(repl))
 	for v := range repl {

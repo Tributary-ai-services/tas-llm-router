@@ -96,18 +96,23 @@ func decideEnforcement(ctx context.Context, findings []scan.Finding) enforcement
 // bundle governs. Empty in observe mode, with no bundle, and for patterns the
 // bundle logs or does not name: redaction is per rule, so nothing else is
 // touched. The caller only reaches this for a request that was not blocked.
-func policyRedactFindings(ctx context.Context, findings []scan.Finding) []scan.Finding {
+//
+// tokenize holds the findings a `tokenize` rule governs: the same step replaces
+// them with a reversible token where it can, and masks them where it cannot.
+func policyRedactFindings(ctx context.Context, findings []scan.Finding) (redact, tokenize []scan.Finding) {
 	mode, rules := middleware.ResolvedEnforcement(ctx)
 	if mode != resilience.ModeEnforce || len(rules) == 0 {
-		return nil
+		return nil, nil
 	}
-	var out []scan.Finding
 	for _, f := range findings {
-		if rules[strings.ToLower(strings.TrimSpace(f.PatternID))] == "redact" {
-			out = append(out, f)
+		switch action := rules[strings.ToLower(strings.TrimSpace(f.PatternID))]; {
+		case action == "redact":
+			redact = append(redact, f)
+		case isTokenize(action):
+			tokenize = append(tokenize, f)
 		}
 	}
-	return out
+	return redact, tokenize
 }
 
 // refuseUnredacted refuses a request whose redact rule could not be applied.

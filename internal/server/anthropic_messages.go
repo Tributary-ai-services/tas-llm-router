@@ -777,6 +777,9 @@ func (s *Server) writeChatResponse(w http.ResponseWriter, r *http.Request, resp 
 	// resp.RouterMetadata is populated by the completion handlers before they
 	// call this. Must precede WriteHeader.
 	setRouterMetadataHeaders(w, resp.RouterMetadata)
+	// Tokens a tokenize rule minted for this request become values again here,
+	// and only here: the caller's copy.
+	resp = restoreResponse(r.Context(), resp)
 	switch responseFormatFromContext(r.Context()) {
 	case responseFormatAnthropic:
 		s.writeAnthropicMessage(w, resp)

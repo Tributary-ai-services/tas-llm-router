@@ -30,6 +30,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/sdlctag"
 	"github.com/tributary-ai/llm-router-waf/internal/security"
+	"github.com/tributary-ai/llm-router-waf/internal/tokenvault"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 	"github.com/tributary-ai/llm-router-waf/internal/upstreamkey"
 	"github.com/tributary-ai/llm-router-waf/internal/workflow"
@@ -80,8 +81,11 @@ type Server struct {
 	// never APPLIES a reduction — active bundles downgrade to shadow
 	// measurement — without an image rebuild. Set from AIQG_EXTRACTION_APPLY_DISABLED.
 	extractionApplyDisabled bool
-	bypassManager           *gatekeeper.BypassManager
-	bypassHandler           *gatekeeper.BypassHandler
+	// tokenizer mints reversible tokens for `tokenize` rules (tokenize.go).
+	// Nil when AIQG_TOKENIZE_KEY is unset: tokenize rules then mask.
+	tokenizer     *tokenizer
+	bypassManager *gatekeeper.BypassManager
+	bypassHandler *gatekeeper.BypassHandler
 
 	// AIQG ingress wire-up. aiqgMiddleware is nil when AIQG is disabled
 	// in config, in which case completion handlers register unwrapped
@@ -979,6 +983,7 @@ func (s *Server) SetGatekeeper(client *gatekeeper.Client, cfg *gatekeeper.Config
 	if cfg != nil {
 		s.extractionApplyDisabled = cfg.Extraction.ApplyDisabled
 	}
+	s.tokenizer = newTokenizerFromEnv(s.logger)
 	if bypass != nil {
 		s.bypassManager = bypass
 		s.bypassHandler = gatekeeper.NewBypassHandler(bypass, s.logger)
@@ -1437,7 +1442,7 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 
 	// The findings an enforcing bundle's redact rules matched; set by the
 	// inbound scan below and applied in the redaction step after it.
-	var policyRedact []scan.Finding
+	var policyRedact, policyTokenize []scan.Finding
 
 	// Gatekeeper: inbound scan
 	if !scanBypassed && s.gatekeeper != nil && s.gatekeeperConfig != nil && s.gatekeeperConfig.Inbound.Enabled {
@@ -1517,24 +1522,33 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 			if s.applyEnforcement(w, r, result.ScanResult.Findings, "inbound") {
 				return
 			}
-			policyRedact = policyRedactFindings(r.Context(), result.ScanResult.Findings)
+			policyRedact, policyTokenize = policyRedactFindings(r.Context(), result.ScanResult.Findings)
 		}
 	}
 
-	if len(policyRedact) > 0 && s.gatekeeper != nil && s.gatekeeperConfig != nil {
+	if (len(policyRedact) > 0 || len(policyTokenize) > 0) && s.gatekeeper != nil && s.gatekeeperConfig != nil {
 		// Per-rule redaction (routing-decision.md step 8): an enforcing bundle's
 		// `redact` rules mask what they matched, and only that, whether or not
 		// gateway-wide redaction below is on. Unlike that path this one fails
 		// CLOSED: the tenant asked for this content to be withheld. Skipped with
 		// the scan on a valid bypass token, which yields no findings.
-		redacted, n, err := s.gatekeeper.RedactFindings(req.Messages, policyRedact, s.gatekeeperConfig.Redaction.Strategy)
+		//
+		// A `tokenize` rule's matches get a reversible token in place of the
+		// mask (tokenize.go); one that cannot be tokenized is masked. The
+		// tokens are turned back into values only in the response written to
+		// this caller.
+		tokens, restore := s.tokenizer.mint(r.Context(), middleware.ResolvedTenantFromContext(r.Context()), policyTokenize)
+		governed := append(append([]scan.Finding(nil), policyRedact...), policyTokenize...)
+		redacted, n, err := s.gatekeeper.RedactFindings(req.Messages, governed, s.gatekeeperConfig.Redaction.Strategy, tokens)
 		if err != nil {
-			s.refuseUnredacted(w, r, policyRedact)
+			s.refuseUnredacted(w, r, governed)
 			return
 		}
 		req.Messages = redacted
 		middleware.StampRedaction(r.Context(), n)
 		w.Header().Set("X-TAS-Redaction", "applied")
+		tokenizeHeader(w, len(restore))
+		r = r.WithContext(withRestorer(r.Context(), tokenvault.NewRestorer(restore)))
 	}
 
 	// Gatekeeper inbound REDACTION (G1, docs/AIQG-GATEKEEPER-INTEGRATION.md).
@@ -1924,14 +1938,16 @@ func writeRawCachedResponse(w http.ResponseWriter, r *http.Request, body []byte,
 	w.Header().Set("X-TAS-Cache", cacheHeader)
 	w.WriteHeader(http.StatusOK)
 	// Render in the request's wire shape — a /v1/messages or /v1/responses hit
-	// must serve that shape, not the stored OpenAI-shaped body.
+	// must serve that shape, not the stored OpenAI-shaped body. A cached body
+	// holds tokens, never values; the caller's copy gets the values back.
+	out := restoreResponse(r.Context(), &resp)
 	switch fmtOf(r) {
 	case responseFormatAnthropic:
-		_ = json.NewEncoder(w).Encode(chatResponseToAnthropic(&resp))
+		_ = json.NewEncoder(w).Encode(chatResponseToAnthropic(out))
 	case responseFormatResponses:
-		_ = json.NewEncoder(w).Encode(chatResponseToResponses(&resp))
+		_ = json.NewEncoder(w).Encode(chatResponseToResponses(out))
 	default:
-		_ = json.NewEncoder(w).Encode(&resp)
+		_ = json.NewEncoder(w).Encode(out)
 	}
 	return &resp, true
 }
@@ -2853,7 +2869,8 @@ func (s *Server) handleStreamingCompletion(w http.ResponseWriter, r *http.Reques
 	// context (OpenAI `data:`/[DONE] SSE by default, native Anthropic
 	// named-event SSE for /v1/messages). Token-usage + finish_reason stamping
 	// stays here so both formats feed the AIQG event pipeline identically.
-	enc := s.newStreamEncoder(w, r, req)
+	// The buffer below keeps the tokens; only what goes to the caller is restored.
+	enc := newRestoringEncoder(r.Context(), s.newStreamEncoder(w, r, req))
 	buf := s.streamChunks(r.Context(), enc, chunks, metadata.Provider, metadata.Model)
 
 	// AIQG LLM-as-judge (§6.6) on the STREAMING path — previously impossible,
