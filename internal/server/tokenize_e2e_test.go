@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	resilience "github.com/Tributary-ai-services/aether-shared/go-aiqg-resilience"
 	"github.com/sirupsen/logrus"
@@ -16,6 +18,7 @@ import (
 	"github.com/tributary-ai/llm-router-waf/internal/gatekeeper"
 	"github.com/tributary-ai/llm-router-waf/internal/middleware"
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
+	"github.com/tributary-ai/llm-router-waf/internal/tokenvault"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 )
 
@@ -242,4 +245,32 @@ func TestE2E_BlockRule_RefusesWithoutNamingTheValue(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "blocked by policy")
 	assert.NotContains(t, rec.Body.String(), e2eEmail)
 	assert.Equal(t, 0, len(rig.echo.seen), "a blocked request never reaches the vendor")
+}
+
+// The same round trip with a real Databunker as the vault. Skipped unless
+// TOKENVAULT_TEST_DATABUNKER_URL and TOKENVAULT_TEST_DATABUNKER_TOKEN are set.
+func TestE2E_TokenizeRule_RealVault(t *testing.T) {
+	base, token := os.Getenv("TOKENVAULT_TEST_DATABUNKER_URL"), os.Getenv("TOKENVAULT_TEST_DATABUNKER_TOKEN")
+	if base == "" || token == "" {
+		t.Skip("TOKENVAULT_TEST_DATABUNKER_URL / _TOKEN not set")
+	}
+	vault, err := tokenvault.NewDatabunker(base, token, 5*time.Second)
+	require.NoError(t, err)
+	rig := newE2ERig(t)
+	rig.s.tokenizer = testTokenizer(vault)
+
+	rec := serve(t, rig.s, rig.ctx(resilience.ModeEnforce, "tokenize"), e2eBody(true))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	sent := rig.echo.got()
+	assert.NotContains(t, sent, e2eEmail)
+	assert.Equal(t, "You said: "+e2ePrompt, callerText(t, rec.Body.String(), true))
+
+	// The token the vendor saw is in the vault, under this tenant.
+	i := strings.Index(sent, ":tk")
+	require.Greater(t, i, 0, sent)
+	id := sent[i+3 : i+3+16]
+	got, found, err := vault.Get(context.Background(), "tenant-1", id)
+	require.NoError(t, err)
+	require.True(t, found, "the token the vendor received must be in the vault")
+	assert.Equal(t, e2eEmail, got)
 }
