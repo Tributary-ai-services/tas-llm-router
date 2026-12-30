@@ -115,6 +115,21 @@ func policyRedactFindings(ctx context.Context, findings []scan.Finding) (redact,
 	return redact, tokenize
 }
 
+// policyReplaces reports whether an enforcing bundle has a rule that replaces
+// content (redact or tokenize).
+func policyReplaces(ctx context.Context) bool {
+	mode, rules := middleware.ResolvedEnforcement(ctx)
+	if mode != resilience.ModeEnforce {
+		return false
+	}
+	for _, action := range rules {
+		if action == "redact" || isTokenize(action) {
+			return true
+		}
+	}
+	return false
+}
+
 // refuseUnredacted refuses a request whose redact rule could not be applied.
 // Sending it would deliver the content the rule exists to withhold, so an
 // enforcing bundle fails closed here. The message names the patterns, never

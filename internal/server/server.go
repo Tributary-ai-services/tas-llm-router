@@ -1524,6 +1524,22 @@ func (s *Server) handleChatCompletion(w http.ResponseWriter, r *http.Request) {
 			}
 			policyRedact, policyTokenize = policyRedactFindings(r.Context(), result.ScanResult.Findings)
 		}
+
+		// Assistant turns are not in the scan above, but a tokenize rule
+		// restores values into them, so an enforcing bundle that replaces
+		// content covers them too.
+		if policyReplaces(r.Context()) {
+			extra, err := s.gatekeeper.ScanAssistantTurns(r.Context(), req.Messages, meta)
+			if err != nil {
+				s.logger.WithError(err).WithField("request_id", req.ID).Error("Scan of assistant turns failed")
+				if !s.gatekeeperConfig.FailOpen {
+					s.writeErrorCtx(w, r, http.StatusInternalServerError, "content scan failed")
+					return
+				}
+			}
+			red, tok := policyRedactFindings(r.Context(), extra)
+			policyRedact, policyTokenize = append(policyRedact, red...), append(policyTokenize, tok...)
+		}
 	}
 
 	if (len(policyRedact) > 0 || len(policyTokenize) > 0) && s.gatekeeper != nil && s.gatekeeperConfig != nil {

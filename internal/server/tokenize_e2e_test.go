@@ -274,3 +274,55 @@ func TestE2E_TokenizeRule_RealVault(t *testing.T) {
 	require.True(t, found, "the token the vendor received must be in the vault")
 	assert.Equal(t, e2eEmail, got)
 }
+
+// messagesProvider records every message the vendor is sent, as JSON.
+type messagesProvider struct {
+	*echoProvider
+	sent string
+}
+
+func (p *messagesProvider) ChatCompletion(ctx context.Context, req *types.ChatRequest) (*types.ChatResponse, error) {
+	b, err := json.Marshal(req.Messages)
+	if err != nil {
+		return nil, err
+	}
+	p.sent = string(b)
+	return p.echoProvider.ChatCompletion(ctx, req)
+}
+
+// The caller's copy of an earlier answer holds the restored value, in its text
+// and in its tool-call arguments. When the caller sends it back as history the
+// vendor must not receive the value.
+func TestE2E_ReplacedValueInHistoryNeverReachesTheVendor(t *testing.T) {
+	user := map[string]interface{}{"role": "user", "content": e2ePrompt}
+	next := map[string]interface{}{"role": "user", "content": "thanks"}
+	call := map[string]interface{}{"role": "assistant", "content": "", "tool_calls": []map[string]interface{}{{
+		"id": "c1", "type": "function",
+		"function": map[string]string{"name": "send_mail", "arguments": `{"to":"` + e2eEmail + `"}`},
+	}}}
+	result := map[string]interface{}{"role": "tool", "tool_call_id": "c1", "content": "sent"}
+	answer := map[string]interface{}{"role": "assistant", "content": "I wrote to " + e2eEmail + "."}
+
+	for name, history := range map[string][]map[string]interface{}{
+		"tool call arguments":                    {user, call, result, next},
+		"tool call arguments, user turn trimmed": {call, result, next},
+		"assistant text":                         {user, answer, next},
+		"assistant text, user turn trimmed":      {answer, next},
+	} {
+		for _, action := range []string{"tokenize", "redact"} {
+			t.Run(action+"/"+name, func(t *testing.T) {
+				rig := newE2ERig(t)
+				rig.s.tokenizer = testTokenizer(nil)
+				vendor := &messagesProvider{echoProvider: rig.echo}
+				rig.s.router.RegisterProvider("primary", vendor)
+				body, err := json.Marshal(map[string]interface{}{"model": "small", "messages": history})
+				require.NoError(t, err)
+
+				rec := serve(t, rig.s, rig.ctx(resilience.ModeEnforce, action), string(body))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.NotEmpty(t, vendor.sent)
+				assert.NotContains(t, vendor.sent, e2eEmail)
+			})
+		}
+	}
+}

@@ -534,9 +534,31 @@ func (c *Client) RedactFindings(messages []types.Message, findings []scan.Findin
 		return s
 	}
 
+	// Tool-call arguments are a JSON document in a string, so a value sits in
+	// them as it is or JSON-escaped, and its replacement must be escaped too.
+	rewriteArgs := func(s string) string {
+		for _, v := range values {
+			for _, form := range []string{jsonInner(v), v} {
+				if strings.Contains(s, form) {
+					seen[v] = true
+					s = strings.ReplaceAll(s, form, jsonInner(repl[v]))
+				}
+			}
+		}
+		return s
+	}
+
 	out := make([]types.Message, len(messages))
 	copy(out, messages)
 	for i := range out {
+		if len(out[i].ToolCalls) > 0 {
+			calls := make([]types.ToolCall, len(out[i].ToolCalls))
+			copy(calls, out[i].ToolCalls)
+			for j := range calls {
+				calls[j].Function.Arguments = rewriteArgs(calls[j].Function.Arguments)
+			}
+			out[i].ToolCalls = calls
+		}
 		switch v := out[i].Content.(type) {
 		case string:
 			out[i].Content = rewrite(v)
@@ -574,6 +596,48 @@ func (c *Client) RedactFindings(messages []types.Message, findings []scan.Findin
 		n++
 	}
 	return out, n, nil
+}
+
+// jsonInner is v as it appears inside a JSON string literal.
+func jsonInner(v string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return v
+	}
+	s := strings.TrimSuffix(b.String(), "\n")
+	return s[1 : len(s)-1]
+}
+
+// ScanAssistantTurns scans what the inbound scan leaves out: assistant
+// messages and the tool-call arguments in them. A tokenize rule puts the value
+// back into the caller's copy of both, so on the next turn they come back in
+// the history holding it. The findings are for replacing values only; they are
+// not counted, and never block.
+func (c *Client) ScanAssistantTurns(ctx context.Context, messages []types.Message, meta ScanMeta) ([]scan.Finding, error) {
+	var texts []types.Message
+	for _, m := range messages {
+		if !strings.EqualFold(m.Role, "assistant") {
+			continue
+		}
+		if len(extractMessagesText([]types.Message{m})) > 0 {
+			texts = append(texts, types.Message{Role: "user", Content: m.Content})
+		}
+		for _, tc := range m.ToolCalls {
+			if tc.Function.Arguments != "" {
+				texts = append(texts, types.Message{Role: "user", Content: tc.Function.Arguments})
+			}
+		}
+	}
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	res, err := c.ScanMessages(ctx, texts, meta)
+	if err != nil || res == nil || res.ScanResult == nil {
+		return nil, err
+	}
+	return res.ScanResult.Findings, nil
 }
 
 // parseRedactionStrategy maps a config string to a deterministic, infra-free
