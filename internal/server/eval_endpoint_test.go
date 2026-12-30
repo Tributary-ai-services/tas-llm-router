@@ -364,3 +364,98 @@ func TestEvalComplete_MountedOnlyWithToken(t *testing.T) {
 		})
 	}
 }
+
+// Plan #24 3b: the bake-off's candidate and judge calls.
+
+func bakeoffBody(purpose string) map[string]any {
+	b := validEvalBody()
+	delete(b, "parent_event_id")
+	b["purpose"] = purpose
+	b["run_id"] = "run-42"
+	b["source_app"] = "aiqg-bakeoff"
+	return b
+}
+
+func TestEvalComplete_BakeoffPurposes(t *testing.T) {
+	for _, p := range []string{"bakeoff_candidate", "bakeoff_judge"} {
+		t.Run(p, func(t *testing.T) {
+			before := testutil.ToFloat64(metrics.UnbilledSpendUSDTotal.WithLabelValues(metrics.SpendPathBakeoff))
+			ljBefore := testutil.ToFloat64(metrics.UnbilledSpendUSDTotal.WithLabelValues(metrics.SpendPathLabelJudge))
+			rig := newEvalRig(t, nil)
+			rec := rig.do(t, evalTestToken, bakeoffBody(p))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+			}
+			if got := testutil.ToFloat64(metrics.UnbilledSpendUSDTotal.WithLabelValues(metrics.SpendPathBakeoff)) - before; got <= 0 {
+				t.Errorf("bakeoff spend delta = %v, want > 0", got)
+			}
+			if got := testutil.ToFloat64(metrics.UnbilledSpendUSDTotal.WithLabelValues(metrics.SpendPathLabelJudge)) - ljBefore; math.Abs(got) > epsilon {
+				t.Errorf("bake-off spend leaked into label_judge: %v", got)
+			}
+			if len(rig.em.resps) != 1 {
+				t.Fatalf("eval events = %d, want 1", len(rig.em.resps))
+			}
+			d := rig.em.resps[0].Data
+			if !d.Synthetic {
+				t.Error("a bake-off call must be synthetic, never tenant traffic")
+			}
+			if d.Labels["evidence_tier"] != "bakeoff" || d.Labels["bakeoff_run_id"] != "run-42" || d.Labels["eval_purpose"] != p {
+				t.Errorf("labels = %v", d.Labels)
+			}
+		})
+	}
+	t.Run("run_id required", func(t *testing.T) {
+		rig := newEvalRig(t, nil)
+		b := bakeoffBody("bakeoff_candidate")
+		delete(b, "run_id")
+		rec := rig.do(t, evalTestToken, b)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		if rig.prov.n() != 0 {
+			t.Error("no vendor call on a bad request")
+		}
+	})
+}
+
+func TestEvalComplete_ProviderAllowlist(t *testing.T) {
+	t.Run("denied vendor makes no call", func(t *testing.T) {
+		rig := newEvalRig(t, nil)
+		b := bakeoffBody("bakeoff_candidate")
+		b["providers"] = map[string]any{"deny": []map[string]string{{"vendor": pricedVendor}}}
+		rec := rig.do(t, evalTestToken, b)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
+		}
+		if code, _ := errCode(t, rec); code != "provider_not_allowed" {
+			t.Errorf("code = %q", code)
+		}
+		if rig.prov.n() != 0 || len(rig.em.resps) != 0 {
+			t.Errorf("a refused call must cost nothing: calls=%d events=%d", rig.prov.n(), len(rig.em.resps))
+		}
+	})
+	t.Run("allowed vendor is served", func(t *testing.T) {
+		rig := newEvalRig(t, nil)
+		b := bakeoffBody("bakeoff_candidate")
+		b["providers"] = map[string]any{"allow": []map[string]string{{"vendor": pricedVendor}}}
+		if rec := rig.do(t, evalTestToken, b); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("invalid policy is 400", func(t *testing.T) {
+		rig := newEvalRig(t, nil)
+		b := bakeoffBody("bakeoff_candidate")
+		b["providers"] = map[string]any{"allow": []map[string]string{{}}}
+		if rec := rig.do(t, evalTestToken, b); rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("label judge obeys it too", func(t *testing.T) {
+		rig := newEvalRig(t, nil)
+		b := validEvalBody()
+		b["providers"] = map[string]any{"deny": []map[string]string{{"vendor": pricedVendor}}}
+		if rec := rig.do(t, evalTestToken, b); rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+	})
+}

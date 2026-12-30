@@ -228,6 +228,9 @@ const (
 	// grading one published exchange against a labeling model, requested by
 	// aiqg-dashboard-be through POST /internal/aiqg/eval/complete.
 	SpendPathLabelJudge = "label_judge"
+	// SpendPathBakeoff is a bake-off call (Plan #24 3b): a candidate
+	// translating a reference segment, or the judge scoring it.
+	SpendPathBakeoff = "bakeoff"
 )
 
 // JudgeExcludedTotal counts responses that reached the judge decision point and
