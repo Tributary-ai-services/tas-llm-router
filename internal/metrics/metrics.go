@@ -165,6 +165,17 @@ var (
 		[]string{"direction"},
 	)
 
+	// TokenizedValuesTotal counts values a tokenize rule matched in an
+	// enforcing bundle: "tokenized" (replaced by a reversible token) or
+	// "masked" (could not be tokenized, so masked like a redact rule).
+	TokenizedValuesTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llm_router_tokenized_values_total",
+			Help: "Values matched by a tokenize rule, by outcome (tokenized or masked).",
+		},
+		[]string{"outcome"},
+	)
+
 	// RateLimitHitsTotal counts requests rejected by the rate limiter.
 	RateLimitHitsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -250,6 +261,7 @@ func init() {
 		ToolCallEventsDroppedTotal,
 		RateLimitHitsTotal,
 		BlockedRequestsTotal,
+		TokenizedValuesTotal,
 		SemCacheLookupsTotal,
 		SemCacheTopSimilarity,
 		SemCacheRejectionsTotal,

@@ -179,6 +179,44 @@ spec:
         - name: GATEKEEPER_REDACT_STRATEGY
           value: replace
 
+        # Reversible tokenization for `tokenize` policy rules
+        # (internal/server/tokenize.go). Both come from Secret
+        # llm-router-tokenize, and both are OPTIONAL references: until that
+        # Secret exists the pod starts as before and a tokenize rule masks.
+        #
+        #   key             >= 16 characters. Tokens are a keyed hash of tenant
+        #                   and value, so CHANGING IT CHANGES EVERY TOKEN: values
+        #                   tokenized before the change no longer line up with
+        #                   new ones, and prompt caches miss once.
+        #   vault-url       http://databunker.tas-shared.svc.cluster.local:3000
+        #   vault-api-key   Databunker's root token (the same value as
+        #                   `roottoken` in tas-shared/databunker-secret).
+        #
+        # The vault is aether-shared k8s-shared-infrastructure/databunker.yaml;
+        # DATABUNKER-SETUP.md beside it creates both Secrets. The URL lives in
+        # the Secret with its key so the two always arrive together: a vault
+        # URL with no API key turns tokenization off rather than run without
+        # the vault. Leave vault-url and vault-api-key out of the Secret to
+        # tokenize without a vault (reversible for the caller only).
+        - name: AIQG_TOKENIZE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: llm-router-tokenize
+              key: key
+              optional: true
+        - name: AIQG_TOKENIZE_VAULT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: llm-router-tokenize
+              key: vault-api-key
+              optional: true
+        - name: AIQG_TOKENIZE_VAULT_URL
+          valueFrom:
+            secretKeyRef:
+              name: llm-router-tokenize
+              key: vault-url
+              optional: true
+
         # Redis credentials (SEC-24 / SEC-26). Two DIFFERENT instances with
         # two DIFFERENT passwords, so two Secrets. Both must be declared
         # before the URLs that interpolate them — $(VAR) expansion only sees

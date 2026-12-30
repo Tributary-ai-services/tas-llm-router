@@ -766,32 +766,6 @@ func (c *Config) setDefaults() {
 				},
 				// added 2026-10-05
 				{
-					Name:               "gpt-5",
-					ProviderModelID:    "gpt-5",
-					InputCostPer1K:     0.00125,
-					OutputCostPer1K:    0.01000,
-					MaxContextWindow:   0,
-					MaxOutputTokens:    0,
-					SupportsFunctions:  true,
-					SupportsVision:     true,
-					SupportsStructured: true,
-					RestrictedParams:   true,
-				},
-				// added 2026-10-05
-				{
-					Name:               "gpt-5-mini",
-					ProviderModelID:    "gpt-5-mini",
-					InputCostPer1K:     0.00025,
-					OutputCostPer1K:    0.00200,
-					MaxContextWindow:   0,
-					MaxOutputTokens:    0,
-					SupportsFunctions:  true,
-					SupportsVision:     true,
-					SupportsStructured: true,
-					RestrictedParams:   true,
-				},
-				// added 2026-10-05
-				{
 					Name:               "gpt-5-nano",
 					ProviderModelID:    "gpt-5-nano",
 					InputCostPer1K:     0.00005,
@@ -885,22 +859,10 @@ func (c *Config) setDefaults() {
 					SupportsStructured: true,
 					RestrictedParams:   true,
 				},
-				// o3 and o3-mini were removed 2026-12-29 (AIQG-154): OpenAI retired
-				// them and rejects calls (AIQG-151). Their prices stay in
-				// pkg/clear/cost.go so past traffic is still costed.
-				// added 2026-10-05
-				{
-					Name:               "o4-mini",
-					ProviderModelID:    "o4-mini",
-					InputCostPer1K:     0.00110,
-					OutputCostPer1K:    0.00440,
-					MaxContextWindow:   0,
-					MaxOutputTokens:    0,
-					SupportsFunctions:  true,
-					SupportsVision:     true,
-					SupportsStructured: true,
-					RestrictedParams:   true,
-				},
+				// o3, o3-mini, o4-mini, gpt-5 and gpt-5-mini were removed 2026-12-29
+				// (AIQG-154): OpenAI retired them and rejects calls (AIQG-151, probed
+				// 2026-12-14). Their prices stay in pkg/clear/cost.go so past traffic
+				// is still costed.
 			},
 			// See the Anthropic note below -- same reasoning, same number.
 			Timeout: providerRequestTimeout,
