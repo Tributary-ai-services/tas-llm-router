@@ -12,6 +12,8 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	resilience "github.com/Tributary-ai-services/aether-shared/go-aiqg-resilience"
+
 	"github.com/tributary-ai/llm-router-waf/internal/routing"
 	"github.com/tributary-ai/llm-router-waf/internal/types"
 	"github.com/tributary-ai/llm-router-waf/pkg/aiqg/credentials"
@@ -33,10 +35,16 @@ import (
 const evalCompletePath = "/internal/aiqg/eval/complete"
 
 const (
-	// evalPurposeLabelJudge is the only purpose accepted for now. The field
-	// exists so a second caller is a deliberate addition, not a silent reuse
-	// that files its spend under the wrong path.
+	// evalPurposeLabelJudge is the label worker's judge (Plan #24 1e).
+	// Every purpose is an explicit addition, so a new caller never silently
+	// files its spend under another path.
 	evalPurposeLabelJudge = "label_judge"
+	// The bake-off (Plan #24 3b): a candidate model translating a reference
+	// segment, and the judge scoring that translation. Both carry a run id,
+	// are labelled evidence_tier=bakeoff and are spent under their own path,
+	// so bake-off traffic never reads as production.
+	evalPurposeBakeoffCandidate = "bakeoff_candidate"
+	evalPurposeBakeoffJudge     = "bakeoff_judge"
 
 	evalCompleteMaxBody   = 1 << 20 // 1 MiB
 	evalDefaultMaxTokens  = 1024    // the judge's budget; see routerCompletion.Complete
@@ -48,6 +56,7 @@ const (
 	evalErrVendorExcluded = "vendor_excluded"
 	evalErrBYOKSkipped    = "byok_skipped"
 	evalErrJudgeFailed    = "judge_call_failed"
+	evalErrNotAllowed     = "provider_not_allowed"
 )
 
 // evalCompleteRequest is the request body. Unknown fields are ignored so the
@@ -64,6 +73,16 @@ type evalCompleteRequest struct {
 	User           string   `json:"user"`
 	MaxTokens      int      `json:"max_tokens"`
 	ExcludeVendors []string `json:"exclude_vendors"`
+	// RunID is the bake-off run (bakeoff_* purposes only, required there).
+	RunID string `json:"run_id"`
+	// Providers is the provider allowlist (Plan #24 2c) the call must obey:
+	// the bundle that governs the traffic being evaluated. Nil leaves only
+	// the gateway's own default-deny, which applies to every call.
+	Providers *resilience.ProviderPolicy `json:"providers"`
+}
+
+func (r *evalCompleteRequest) bakeoff() bool {
+	return r.Purpose == evalPurposeBakeoffCandidate || r.Purpose == evalPurposeBakeoffJudge
 }
 
 type evalUsage struct {
@@ -108,7 +127,6 @@ func writeEvalError(w http.ResponseWriter, status int, code, message string, ext
 func (r *evalCompleteRequest) validate() error {
 	for _, f := range []struct{ name, v string }{
 		{"tenant_id", r.TenantID},
-		{"parent_event_id", r.ParentEventID},
 		{"purpose", r.Purpose},
 		{"model", r.Model},
 		{"user", r.User},
@@ -117,8 +135,23 @@ func (r *evalCompleteRequest) validate() error {
 			return fmt.Errorf("%s is required", f.name)
 		}
 	}
-	if r.Purpose != evalPurposeLabelJudge {
-		return fmt.Errorf("purpose %q is not accepted (only %q)", r.Purpose, evalPurposeLabelJudge)
+	switch r.Purpose {
+	case evalPurposeLabelJudge:
+		if strings.TrimSpace(r.ParentEventID) == "" {
+			return errors.New("parent_event_id is required")
+		}
+	case evalPurposeBakeoffCandidate, evalPurposeBakeoffJudge:
+		// A bake-off call scores a reference segment, not a response event,
+		// so it has no parent event; it is joined by its run id instead.
+		if strings.TrimSpace(r.RunID) == "" {
+			return errors.New("run_id is required for a bake-off call")
+		}
+	default:
+		return fmt.Errorf("purpose %q is not accepted (%q, %q or %q)", r.Purpose,
+			evalPurposeLabelJudge, evalPurposeBakeoffCandidate, evalPurposeBakeoffJudge)
+	}
+	if err := r.Providers.Validate(); err != nil {
+		return fmt.Errorf("providers: %w", err)
 	}
 	switch {
 	case r.MaxTokens < 0:
@@ -160,13 +193,19 @@ func (s *Server) handleEvalComplete(w http.ResponseWriter, r *http.Request) {
 	if req.LabelModel != "" {
 		labels["label_model"] = req.LabelModel
 	}
+	path := metrics.SpendPathLabelJudge
+	if req.bakeoff() {
+		labels["evidence_tier"] = "bakeoff"
+		labels["bakeoff_run_id"] = req.RunID
+		path = metrics.SpendPathBakeoff
+	}
 	attr := &evalAttribution{
 		TenantID:      req.TenantID,
 		AIQGAccountID: req.AIQGAccountID,
 		SourceApp:     req.SourceApp,
 		ParentEventID: req.ParentEventID,
 		Labels:        labels,
-		Path:          metrics.SpendPathLabelJudge,
+		Path:          path,
 	}
 
 	maxTokens := req.MaxTokens
@@ -179,6 +218,10 @@ func (s *Server) handleEvalComplete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), evalCompleteTimeout)
 	defer cancel()
 	ctx = withEvalAttribution(ctx, attr)
+	// The allowlist rides the context exactly as a resolved bundle's does on
+	// a tenant request, so Route applies it (and the default-deny) on every
+	// path that can pick a provider.
+	ctx = routing.WithChain(ctx, (*routing.Chain)(nil).WithProviders(req.Providers))
 
 	log := s.logger.WithFields(logrus.Fields{
 		"tenant_id":       req.TenantID,
@@ -195,19 +238,22 @@ func (s *Server) handleEvalComplete(w http.ResponseWriter, r *http.Request) {
 		writeEvalError(w, http.StatusConflict, evalErrVendorExcluded,
 			"the vendor routing selected for this model is excluded", map[string]string{"vendor": excluded.Vendor})
 		return
+	case errors.Is(err, routing.ErrProviderNotAllowed):
+		writeEvalError(w, http.StatusForbidden, evalErrNotAllowed, err.Error(), nil)
+		return
 	case errors.Is(err, errEvalSkippedBYOK):
 		writeEvalError(w, http.StatusConflict, evalErrBYOKSkipped,
 			"tenant is BYOK-only with no stored key for the routed vendor", nil)
 		return
 	case err != nil:
-		log.WithError(err).Warn("aiqg eval: label judge call failed")
+		log.WithError(err).Warn("aiqg eval: evaluation call failed")
 		writeEvalError(w, http.StatusBadGateway, evalErrJudgeFailed, err.Error(), nil)
 		return
 	}
 
 	usage := res.Resp.Usage
 	if usage != nil {
-		countSpend(metrics.SpendPathLabelJudge, res.Vendor, res.Model, usage)
+		countSpend(path, res.Vendor, res.Model, usage)
 	}
 	s.evalRunner.emitEvalEvent(ctx, attr, res.Vendor, res.Model, usage, finishReasonOf(res.Resp))
 
