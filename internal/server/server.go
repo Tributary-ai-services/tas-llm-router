@@ -91,7 +91,11 @@ type Server struct {
 	// in config, in which case completion handlers register unwrapped
 	// and there is zero behavior change for existing traffic.
 	aiqgMiddleware func(http.Handler) http.Handler
-	aiqgEmitter    events.Emitter
+	// aiqgAuthOnly is the token check without the completion pipeline, for
+	// read-only routes that must authenticate but are not completions (SEC-18).
+	// Nil when AIQG is disabled.
+	aiqgAuthOnly func(http.Handler) http.Handler
+	aiqgEmitter  events.Emitter
 	// judge runs the LLM-as-judge quality layer off the hot path. Nil when
 	// judging is disabled.
 	judge *judgeRunner
@@ -923,6 +927,11 @@ func NewServer(router *routing.Router, config *ServerConfig, logger *logrus.Logg
 				Info("AIQG BYOK credential resolver enabled")
 		}
 
+		server.aiqgAuthOnly = middleware.NewAIQGAuthOnly(middleware.AIQGConfig{
+			Strict:   config.AIQG.Strict,
+			Logger:   logger,
+			Resolver: resolver,
+		})
 		server.aiqgMiddleware = middleware.NewAIQG(middleware.AIQGConfig{
 			Strict:           config.AIQG.Strict,
 			Logger:           logger,
@@ -1121,9 +1130,19 @@ func (s *Server) setupRoutes() *mux.Router {
 	api.Handle("/responses", wrapAIQG(s.handleResponses)).Methods("POST")
 
 	// OpenAI-compatible model discovery (client.models.list()/retrieve()).
-	// Unwrapped, like /providers — provider metadata, no TAS-* auth needed.
-	api.HandleFunc("/models", s.handleListModels).Methods("GET")
-	api.HandleFunc("/models/{model}", s.handleGetModel).Methods("GET")
+	// Authenticated since SEC-18: it publishes the configured model inventory,
+	// so on the strict ingress it needs a gateway token (TAS-Auth, or the SDK's
+	// native Authorization/x-api-key slot). Only the token check runs — not the
+	// completion pipeline, which would emit a completion-shaped event per call.
+	// The internal, non-strict ingress still passes tokenless callers through.
+	wrapAIQGAuth := func(h http.HandlerFunc) http.Handler {
+		if s.aiqgAuthOnly != nil {
+			return s.aiqgAuthOnly(h)
+		}
+		return h
+	}
+	api.Handle("/models", wrapAIQGAuth(s.handleListModels)).Methods("GET")
+	api.Handle("/models/{model}", wrapAIQGAuth(s.handleGetModel)).Methods("GET")
 
 	// Router management endpoints
 	api.HandleFunc("/providers", s.handleListProviders).Methods("GET")
